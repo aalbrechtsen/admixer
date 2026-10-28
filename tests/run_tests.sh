@@ -319,6 +319,24 @@ ok "hap --snp --conv --search: exit code 0" "a == 0" "$(cat hap_sconv.rc)"
 ok "hap --snp --conv --search: searches mixed, a mix row" "a == 1 && b == 1" \
   "$(grep -c '^Mixing the 2 searches' hap_sconv.3.log)" "$(grep -c '^mix' hap_sconv.3.conv)"
 ok "hap --snp --conv --search: log L >= single run" "a >= b - $LLTOL" "$(ll_of hap_sconv.3.log)" "$(ll_of hap_snp.3.log)"
+# --input2: SNPs from a PLINK .bed with clusters (the --snp model), and joint models with a shared Q
+run hap_in2 hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.bed
+ok "hap --input2=.bed: same Q as --snp=.gt.gz" "a == 0" "$(cmp -s hap_in2.3.Q hap_snp.3.Q; echo $?)"
+run hap_in2w hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.bed --input2-weight=3
+ok "hap --input2-weight=3: SNPs weighted 3/#SNPs" "a == 1" "$(grep -c 'weighted 3/#SNPs' hap_in2w.3.log)"
+run joint_same sim.bed 3 -s 1 --input2=sim.bed --input2-weight=2
+ok "joint: the same .bed twice (W = 2): log L = 3 x the single run's" "a < 0.05 && a > -0.05" \
+  "$(awk -v a="$(ll_of joint_same.3.log)" -v b="$(ll_of plink.3.log)" 'BEGIN{print a - 3 * b}')"
+read -r qmax qms qrmse < <("$ROOT/tests/qdist" joint_same.3.Q plink.3.Q 3)
+ok "joint: the same .bed twice: Q of the single run (max |dQ| < 1e-3)" "a < 1e-3" "$qmax"
+run joint_bgl sim.bed 3 -s 1 --input2=sim_d3.beagle.gz
+ok "joint .bed + beagle: exit code 0" "a == 0" "$(cat joint_bgl.rc)"
+ok "joint .bed + beagle: KKT Q < 1e-5" "a < 1e-5" "$(awk '/^Optimality/ {print $NF}' joint_bgl.3.log)"
+ok "joint .bed + beagle: P of both inputs written" "a == 1 && b == 1" "$(ls joint_bgl.3.P.gz | wc -l)" "$(ls joint_bgl.3.input2.P.gz | wc -l)"
+run joint_s sim_d3.beagle.gz 3 -s 1 --input2=sim.bed --input2-weight=0.5 --search=3 --conv 2 -m 2
+ok "joint beagle + .bed --conv --search: exit code 0, a mix row" "a == 0 && b == 1" "$(cat joint_s.rc)" "$(grep -c '^mix' joint_s.3.conv)"
+run joint_e1 sim.bed 3 --input2=hapc.bca; ok "--input2 with haplotype clusters second is rejected" "a != 0" "$(cat joint_e1.rc)"
+run joint_e2 sim.bed 3 --input2=sim.bed --supervised; ok "--input2 --supervised is rejected" "a != 0" "$(cat joint_e2.rc)"
 run hap_e1 hapc.bca 3 --supervised; ok "hap: --supervised is rejected" "a != 0" "$(cat hap_e1.rc)"
 run hap_e2 sim.bed 3 --snp=hapc_snp.gt.gz; ok "--snp with PLINK input is rejected" "a != 0" "$(cat hap_e2.rc)"
 

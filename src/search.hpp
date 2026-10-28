@@ -29,6 +29,7 @@
 #include "beagle.hpp"
 #include "fit.hpp"
 #include "hapclust.hpp"
+#include "joint.hpp"
 #include "io.hpp"
 #include "log.hpp"
 #include "model.hpp"
@@ -106,6 +107,16 @@ void fit_P_to_Q(Model<Data>& m, Vec& z, const SearchSettings& ss) {
 inline void fit_P_to_Q(HapModel& m, Vec& z, const SearchSettings& ss) {
   double ll;
   m.fit_P(z.data(), 1.0, ss.p_em, ll);
+}
+// joint model (--input2): each input's P fitted to the shared Q
+template <class DA, class DB>
+void fit_P_to_Q(JointModel<DA, DB>& m, Vec& z, const SearchSettings& ss) {
+  m.split(z.data());
+  Vec za(m.xa.begin(), m.xa.end()), zb(m.xb.begin(), m.xb.end());
+  fit_P_to_Q(m.a, za, ss);
+  fit_P_to_Q(m.b, zb, ss);
+  std::copy(za.begin(), za.begin() + m.nPa, z.begin());
+  std::copy(zb.begin(), zb.begin() + m.nPb, z.begin() + m.nPa);
 }
 
 // Sign of each individual of S on the first principal component of their centred values (SNP means over S,
@@ -201,6 +212,12 @@ SplitDir split_direction(const Data& D, const std::vector<int>& S, const SearchS
     res.ratio = l2 > 0 ? l1 / l2 : 1;
   }
   return res;
+}
+
+// joint model (--input2): the split direction from the first input
+template <class DA, class DB>
+SplitDir split_direction(const JointData<DA, DB>& D, const std::vector<int>& S, const SearchSettings& ss) {
+  return split_direction(D.a, S, ss);
 }
 
 struct Move {

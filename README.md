@@ -111,6 +111,8 @@ extension (`data`) as prefix:
 | `--svd` | start from a randomised SVD of the genotypes + alternating least squares (as fastmixture) instead of a random start (with `--conv`: the first run only) |
 | `--Qin=FILE` | start from this Q (e.g. `NAME.K.Q` of an earlier run) instead of a random start; P is fitted to it |
 | `--Pin=FILE` | with `--Qin`: start from this P as well (`NAME.K.P.gz` or `.P`; for beagle input, the sites kept by the same filters) |
+| `--input2=FILE` | a second input for the same individuals (`.bed` or beagle; with haplotype clusters also `.gt.gz`), fitted jointly with one Q; see below |
+| `--input2-weight=W` | the weight of the second input's log-likelihood (default 1) |
 | `--no-evaladmix` | do not compute the evalAdmix correlation of residuals |
 | `--evaladmix` | compute it even for more than 20,000 individuals |
 | `--parental` | also estimate the parents' admixture proportions (`data.K.parental`) |
@@ -189,16 +191,18 @@ quasi-Newton acceleration (a Newton/QP step for the cluster frequencies of each 
 
 ```
 admixer chr20.bca 5 -j 16                                   # one cluster set
-admixer all.filelist 4 --keep=EUR.keep --snp=snps.gt.gz     # chromosomes 1-22, a subset, plus SNPs
+admixer all.filelist 4 --keep=EUR.keep --input2=snps.bed    # chromosomes 1-22, a subset, plus SNPs
 admixer all.filelist 4 --Qin=hapla.K4.s42.Q                 # continue a solution (e.g. hapla's) to convergence
 ```
 
 * `--keep=FILE`: only the individuals listed (one ID per line); they keep the order of the `.ids` files.
-* `--snp=FILE`: phased biallelic SNPs, as `hapla admix --bcf` of [rdc143/hapla](https://github.com/rdc143/hapla):
-  each SNP inside a cluster window is added as a two-allele window with weight 1/(number of SNPs in that
-  window), so that the SNPs of a window together count as much as its clusters; SNPs outside every window are
-  dropped. FILE is gzipped text with a header line `#CHROM POS id1 id2 ...` and one line per SNP
-  `chrom pos a|b a|b ...` (`.` = missing allele); from a BCF:
+* `--input2=FILE` (or `--snp=FILE`): SNPs, as `hapla admix --bcf` of [rdc143/hapla](https://github.com/rdc143/hapla):
+  each SNP inside a cluster window is added as a two-allele window with weight W/(number of SNPs in that
+  window), so that the SNPs of a window together count W times as much as its clusters (W = `--input2-weight`,
+  default 1); SNPs outside every window are dropped. The model uses the genotypes, not the phase. FILE is a PLINK
+  `.bed` (individuals matched by the IID of the `.fam`, positions from the `.bim`; allele 1 = A2) or gzipped text
+  with a header line `#CHROM POS id1 id2 ...` and one line per SNP `chrom pos a|b a|b ...` (`.` = missing
+  allele); from a BCF:
   ```
   (printf '#CHROM\tPOS'; bcftools query -l snps.bcf | awk '{printf "\t%s",$1}'; echo
    bcftools query -f '%CHROM\t%POS[\t%GT]\n' snps.bcf) | gzip > snps.gt.gz
@@ -209,11 +213,28 @@ admixer all.filelist 4 --Qin=hapla.K4.s42.Q                 # continue a solutio
 * Output: `NAME.K.Q`, `NAME.K.ids` (the individuals, in Q's order), `NAME.K.P.gz` (one row per cluster of every
   window, in input order, one column per ancestry: hapla's `.P` concatenated over the files) and, with `--snp`,
   `NAME.K.snp.P.gz` (rows for allele 0 and allele 1 of each SNP). `--conv` works as for SNP data; `--supervised`,
-  `-P`, `--search`, `--svd`, `--pseudohaploid`, the parental model and evalAdmix are not available for haplotype
-  clusters.
+  `-P`, `--svd`, `--pseudohaploid`, the parental model and evalAdmix are not available for haplotype clusters.
+  `--search` and `--conv X --search` work as for SNP data (the split direction from the individuals' cluster counts).
 * The log-likelihood is hapla's (with SNPs, the weighted one hapla reports), so the two programs' solutions can be
   compared directly. hapla's EM stops 0.1-750 log-units short of the optimum on the data we tried; `--Qin`
   continues its solution.
+
+### Two inputs for the same individuals (`--input2`)
+
+`--input2=FILE` adds a second data set for the same individuals, and both are fitted with one Q:
+log L = log L(input) + W log L(input2), W = `--input2-weight` (default 1), each input with its own P. Any pair of
+a PLINK `.bed` and a beagle file works (e.g. array genotypes and low-depth sequencing GLs of other SNPs), and
+haplotype clusters with a beagle file; haplotype clusters with SNPs (`.bed` or `.gt.gz`) use hapla's per-window
+weights (above). Individuals are matched by ID where both inputs have IDs (`.fam` IID, `.ids`); a beagle file has
+none, so it must list the same individuals in the same order as the other input. Haplotype clusters must be the
+main input. Output: `NAME.K.Q`, `NAME.K.P.gz` (the main input) and `NAME.K.input2.P.gz`; the log gives each
+input's log-likelihood. `--conv`, `--search` and `--Qin` work; there is no mini-batch warm-up, and not
+`--supervised`, `-P`, `--svd`, `--Pin`, `--from`, evalAdmix or the parental model. Do not give the same SNPs in
+both inputs unless you mean to count them twice.
+
+```
+admixer array.bed 6 --input2=lowdepth.beagle.gz --input2-weight=0.5
+```
 
 ### Parental and paired ancestry
 

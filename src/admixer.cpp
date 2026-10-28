@@ -16,6 +16,7 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "evaladmix.hpp"
 #include "fit.hpp"
 #include "hapclust.hpp"
+#include "joint.hpp"
 #include "io.hpp"
 #include "log.hpp"
 #include "model.hpp"
@@ -104,6 +106,15 @@ static void usage(int code) {
       "  --misTol=X          GLs with max - min < X count as missing (default 0.05)\n"
       "  --minInd=X          keep sites with more than X individuals with data (default 0 = off)\n"
       "  --keep-missing      use the missing GL entries as data (as NGSadmix's EM) instead of leaving them out\n"
+      "two inputs for the same individuals (a joint model with one Q):\n"
+      "  --input2=FILE       a second input: a PLINK .bed or a beagle file (any input not ending in .bed); with\n"
+      "                      haplotype clusters as the main input also phased SNPs (.gt.gz, as --snp). log L =\n"
+      "                      log L(input) + W log L(input2), each input with its own P (NAME.K.P.gz and\n"
+      "                      NAME.K.input2.P.gz). Clusters + a .bed or .gt.gz: the SNPs of each window weighted as\n"
+      "                      in hapla admix --bcf (--snp), times W. Individuals are matched by ID where both inputs\n"
+      "                      have IDs (.fam IID, .ids); a beagle file must list the same individuals in the same\n"
+      "                      order. No warm-up, --supervised, -P, --svd, --Pin, --from, evalAdmix or parental output\n"
+      "  --input2-weight=W   the weight W of the second input (default 1)\n"
       "haplotype cluster (hapla) input, the model of hapla admix:\n"
       "  --keep=FILE         use only the individuals listed in FILE (one ID per line, as in the .ids files)\n"
       "  --snp=FILE          add phased SNPs as in hapla admix --bcf (rdc143/hapla): each SNP inside a cluster window\n"
@@ -151,6 +162,8 @@ struct Options {
   std::string from;  // --from: P and Q of an earlier run, no fit
   std::string qin, pin;  // --Qin/--Pin: start from this Q (and P)
   std::string keep, snp;  // haplotype clusters: --keep, --snp
+  std::string input2;     // --input2: a second input for the same individuals (joint model, shared Q)
+  double input2_weight = 1;
   SearchSettings ss;
   bool search = false;  // --search
   int svd = 0;          // --svd: SVD/ALS start (the first run of --conv)
@@ -222,15 +235,55 @@ static void post_fit(const Data& D, Options& o, const Model<Data>& m, const Vec&
   }
 }
 
-// Everything after reading the data; Data = Genotypes (PLINK), GLData (beagle) or HapData (hapla clusters).
+// IIDs (column 2) of the .fam of a .bed
+static std::vector<std::string> read_fam_ids(const std::string& bed) {
+  const std::string fam = strip_extension(bed) + ".fam";
+  std::ifstream f(fam);
+  if (!f) throw std::runtime_error("cannot open " + fam);
+  std::vector<std::string> ids;
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream is(line);
+    std::string fid, iid;
+    if (is >> fid >> iid) ids.push_back(iid);
+  }
+  return ids;
+}
+// The genotypes of G (individuals gids) for the individuals want, in that order
+static Genotypes reorder_individuals(const Genotypes& G, const std::vector<std::string>& gids,
+                                     const std::vector<std::string>& want, const std::string& name) {
+  std::map<std::string, int> index;
+  for (size_t i = 0; i < gids.size(); i++) index[gids[i]] = i;
+  std::vector<int> src(want.size());
+  for (size_t i = 0; i < want.size(); i++) {
+    auto it = index.find(want[i]);
+    if (it == index.end()) throw std::runtime_error("individual " + want[i] + " is missing from " + name);
+    src[i] = it->second;
+  }
+  Genotypes R;
+  R.haploid = G.haploid;
+  R.resize(G.M, (int)want.size());
+#pragma omp parallel for schedule(static)
+  for (int j = 0; j < G.M; j++)
+    for (int i = 0; i < R.N; i++) R.set(j, i, G.get(j, src[i]));
+  R.count_observed();
+  return R;
+}
+
+template <class D> struct is_joint : std::false_type {};
+template <class DA, class DB> struct is_joint<JointData<DA, DB>> : std::true_type {};
+
+// Everything after reading the data; Data = Genotypes (PLINK), GLData (beagle), HapData (hapla clusters) or
+// JointData (two inputs, --input2).
 template <class Data>
 static void analyse(Data& D, Options& o, double t0) {
   const bool gl = std::is_same_v<Data, GLData>;
   constexpr bool hap = std::is_same_v<Data, HapData>;
-  using ModelT = std::conditional_t<hap, HapModel, Model<Data>>;
+  constexpr bool joint = is_joint<Data>::value;
+  constexpr bool plain = !hap && !joint;  // a single SNP data set (Model<Data>)
+  using ModelT = typename ModelOf<Data>::type;
   const int K = o.K;
   FitSettings& fs = o.fs;
-  if constexpr (!hap) if (!o.from.empty()) {  // --from: P and Q of an earlier run; no fit
+  if constexpr (plain) if (!o.from.empty()) {  // --from: P and Q of an earlier run; no fit
     Model<Data> m(D, K);
     m.set_bound(o.bound);
     Vec x(m.size());
@@ -248,7 +301,10 @@ static void analyse(Data& D, Options& o, double t0) {
     return;
   }
   say("Random seed: %lu\n", fs.seed);
-  if (hap)
+  if (joint)
+    say("Point estimation method: Block relaxation algorithm, joint model of two inputs with a shared Q (log L = "
+        "log L1 + %g log L2)\n", o.input2_weight);
+  else if (hap)
     say("Point estimation method: Block relaxation algorithm (Newton/QP steps for the P columns of each window and "
         "each row of Q)\n");
   else if (gl)
@@ -262,7 +318,7 @@ static void analyse(Data& D, Options& o, double t0) {
   if (fs.hess_float > 0)
     say("Newton Hessians of the main algorithm: single-precision matrix products (--hess-float=0: double)%s\n",
         gl ? "; not recommended for genotype likelihoods" : "");
-  if constexpr (!hap)
+  if constexpr (plain)
     if (o.smallk && K >= 2 && K <= Model<Data>::SMALLK_MAX && smallk::available())
       say("Newton steps: register-blocked kernels for K = %d instead of OpenBLAS (--smallk=0: OpenBLAS)\n", K);
   say("Point estimation will terminate when objective function delta < %g\n", fs.tol);
@@ -270,6 +326,9 @@ static void analyse(Data& D, Options& o, double t0) {
     say("Size of data: %d individuals, %d cluster windows with %d clusters", D.N, D.Wc, D.Jc);
     if (D.M > D.Wc) say(", %d SNPs (weight %.1f window equivalents)", D.M - D.Wc, D.Wsum - D.Wc);
     say("\n");
+  } else if constexpr (joint) {
+    say("Size of data: %d individuals; input 1: %d %s; input 2: %d %s (weight %g)\n", D.N, D.a.M,
+        std::is_same_v<decltype(D.a), const HapData&> ? "cluster windows" : "sites", D.b.M, "sites", D.wb);
   } else {
     say(gl ? "Size of GL data: %dx%d\n" : "Size of G: %dx%d\n", D.N, D.M);
   }
@@ -304,7 +363,7 @@ static void analyse(Data& D, Options& o, double t0) {
   // The mini-batch warm-up uses contiguous SNP batches: shuffle the SNP order once (undone on output).
   std::vector<int> perm(D.M);
   std::iota(perm.begin(), perm.end(), 0);
-  if constexpr (!hap)
+  if constexpr (plain)
     if (!o.projection && fs.minibatch > 1) {
       std::mt19937_64 prng(fs.seed + 1);
       std::shuffle(perm.begin(), perm.end(), prng);
@@ -312,7 +371,11 @@ static void analyse(Data& D, Options& o, double t0) {
     }
 
   ModelT m(D, K);
-  if constexpr (!hap) m.use_smallk_kernels = o.smallk;
+  if constexpr (plain) m.use_smallk_kernels = o.smallk;
+  if constexpr (joint) {
+    m.b.use_smallk_kernels = o.smallk;
+    if constexpr (!std::is_same_v<typename ModelT::MA, HapModel>) m.a.use_smallk_kernels = o.smallk;
+  }
   m.set_bound(o.bound);
   Vec x0(m.size());  // fixed parts (projection P, supervised rows) shared by all runs
   if constexpr (hap) {
@@ -348,7 +411,7 @@ static void analyse(Data& D, Options& o, double t0) {
         std::copy(Pin.begin() + (size_t)perm[j] * K, Pin.begin() + (size_t)(perm[j] + 1) * K, x0.begin() + (size_t)j * K);
     }
   }
-  if constexpr (!hap)
+  if constexpr (plain)
     if (o.supervised) {
       for (int i = 0; i < D.N; i++)
         if (label[i] >= 0) {
@@ -396,10 +459,18 @@ static void analyse(Data& D, Options& o, double t0) {
         }
         fr.prime = o.prime >= 0 ? o.prime : 0;
       }
+    } else if constexpr (joint) {
+      if (!o.qin.empty()) {  // given start: Q from x0, each input's P fitted to it
+        std::copy(x0.begin() + m.nP, x0.end(), x.begin() + m.nP);
+        m.project(x.data());
+        fit_P_to_Q(m, x, o.ss);
+        if (r == 0) say("Start: Q from %s, P of each input fitted to it\n", o.qin.c_str());
+        fr.prime = o.prime >= 0 ? o.prime : 0;
+      }
     } else if (o.supervised && !o.projection) {
       D.supervised_start(label, K, x.data(), m.PMIN, m.PMAX);
     }
-    if constexpr (!hap) if (!o.qin.empty()) {  // given start: Q (and P) from x0; no EM priming or warm-up unless asked for
+    if constexpr (plain) if (!o.qin.empty()) {  // given start: Q (and P) from x0; no EM priming or warm-up unless asked for
       std::copy(x0.begin() + m.nP, x0.end(), x.begin() + m.nP);
       if (!o.pin.empty()) std::copy(x0.begin(), x0.begin() + m.nP, x.begin());
       m.project(x.data());
@@ -417,7 +488,7 @@ static void analyse(Data& D, Options& o, double t0) {
       fr.prime = o.prime >= 0 ? o.prime : 0;
       fr.minibatch = o.minibatch >= 0 ? o.minibatch : 0;
     }
-    if constexpr (!hap) if (r == 0 && o.qin.empty() && o.svd == 1) {
+    if constexpr (plain) if (r == 0 && o.qin.empty() && o.svd == 1) {
       // SVD/ALS start (svdstart.hpp); it replaces the EM priming and the warm-up unless they are asked for
       const SvdInfo si = svd_start(D, m, x, fr.seed);
       say("Start: SVD/ALS (rank %d, %d ALS iterations, %.1f sec)\n", K - 1, si.als_iter, si.seconds);
@@ -530,7 +601,7 @@ static void analyse(Data& D, Options& o, double t0) {
   }
   say("Converged in %d iterations (%.3f sec)\n", runs[best].iters, omp_get_wtime() - t0);
   say("Loglikelihood: %f\n", runs[best].loglik);
-  if constexpr (!hap)
+  if constexpr (plain)
     if (gl && o.glf.skip_missing)  // the exact log-likelihood of every entry, NGSadmix's objective
       say("Loglikelihood over all GL entries, missing ones included (as NGSadmix): %f\n", m.loglik(x.data(), true));
   say("Optimality check (max projected gradient): P %.2e, Q %.2e\n", kkt.first, kkt.second);
@@ -538,7 +609,22 @@ static void analyse(Data& D, Options& o, double t0) {
   say("Writing output files.\n");
   const std::string pre = o.out + "." + std::to_string(K);
   write_matrix(pre + ".Q", x.data() + m.nP, D.N, K);
-  if constexpr (hap) {  // evalAdmix and the parental model are for SNP data
+  if constexpr (joint) {  // evalAdmix and the parental model are for a single SNP data set
+    m.split(x.data());
+    say("Loglikelihood of input 1: %f; of input 2: %f (times weight %g)\n", m.a.loglik(m.xa.data()) + D.a.ll_offset(),
+        m.b.loglik(m.xb.data()) + D.b.ll_offset(), D.wb);
+    if (o.write_P) {
+      if constexpr (std::is_same_v<typename ModelT::MA, HapModel>) {
+        std::ofstream f(pre + ".ids");
+        for (const auto& id : D.a.ids) f << id << "\n";
+        if (!f) throw std::runtime_error("cannot write " + pre + ".ids");
+        write_matrix(pre + (o.gz ? ".P.gz" : ".P"), x.data(), D.a.Jc, K, o.gz);
+      } else {
+        write_matrix(pre + (o.gz ? ".P.gz" : ".P"), x.data(), D.a.M, K, o.gz);
+      }
+      write_matrix(pre + (o.gz ? ".input2.P.gz" : ".input2.P"), x.data() + m.nPa, D.b.M, K, o.gz);
+    }
+  } else if constexpr (hap) {  // evalAdmix and the parental model are for SNP data
     {
       std::ofstream f(pre + ".ids");
       for (const auto& id : D.ids) f << id << "\n";
@@ -588,6 +674,9 @@ int main(int argc, char** argv) {
     else if (s == "--search-order=random") o.ss.order_split = false;
     else if (s == "--search") o.search = true;
     else if (s.rfind("--search=", 0) == 0) o.search = true, o.ss.budget = std::atof(s.substr(9).c_str());
+    else if (s.rfind("--input2-weight", 0) == 0)
+      o.input2_weight = std::atof(opt_value(argc, argv, a, "--input2-weight").c_str());
+    else if (s.rfind("--input2", 0) == 0) o.input2 = opt_value(argc, argv, a, "--input2");
     else if (s.rfind("--keep", 0) == 0) o.keep = opt_value(argc, argv, a, "--keep");
     else if (s.rfind("--snp", 0) == 0) o.snp = opt_value(argc, argv, a, "--snp");
     else if (s.rfind("--Qin", 0) == 0) o.qin = opt_value(argc, argv, a, "--Qin");
@@ -634,6 +723,35 @@ int main(int argc, char** argv) {
       fs.qn_damp < 0 || !(fs.qn_damp_factor > 0 && fs.qn_damp_factor < 1))
     usage(1);
   const bool hap = is_hapclust(o.input);
+  if (!o.input2.empty()) {
+    if (is_hapclust(o.input2)) {
+      std::fprintf(stderr, "--input2: give the haplotype clusters as the main input\n");
+      return 1;
+    }
+    if (!(o.input2_weight > 0)) {
+      std::fprintf(stderr, "--input2-weight must be positive\n");
+      return 1;
+    }
+    if (hap && !is_beagle(o.input2 + (ends_with(o.input2, ".gt.gz") ? ".bed" : ""))) {  // clusters + SNPs: --snp
+      if (!o.snp.empty()) {
+        std::fprintf(stderr, "--input2 and --snp: give the SNPs once\n");
+        return 1;
+      }
+      o.snp = o.input2, o.input2.clear();
+    } else if (ends_with(o.input2, ".gt.gz")) {
+      std::fprintf(stderr, "--input2: phased SNPs (.gt.gz) go with haplotype clusters as the main input\n");
+      return 1;
+    } else if (o.supervised || o.projection || o.paired || o.parental || o.pseudohaploid || !o.from.empty() ||
+               o.svd == 1 || !o.pin.empty() || !o.snp.empty() || o.minibatch > 1) {
+      std::fprintf(stderr, "--input2: --supervised, -P, --parental, --paired, --pseudohaploid, --from, --svd, --Pin, "
+                           "--snp and --minibatch are not supported for a joint model\n");
+      return 1;
+    }
+  } else if (o.input2_weight != 1 && !(hap && !o.snp.empty())) {
+    std::fprintf(stderr, "--input2-weight needs --input2\n");
+    return 1;
+  }
+  const bool joint = !o.input2.empty();
   if ((o.search || (!o.qin.empty() && !hap)) &&
       (o.projection || o.supervised || !o.from.empty() || (!o.qin.empty() && o.conv > 0))) {
     std::fprintf(stderr, "--search and --Qin cannot be combined with -P, --supervised or --from, nor --Qin with --conv\n");
@@ -679,8 +797,9 @@ int main(int argc, char** argv) {
   // admix_prog/hapc/hapadmix to worse optima, and double-precision Hessians)
   if (o.bound < 0) o.bound = gl ? 1e-9 : 1e-5;
   fs.prime = o.prime >= 0 ? o.prime : gl ? 0 : 5;
-  fs.minibatch = hap ? 0 : o.minibatch >= 0 ? o.minibatch : gl ? 0 : 32;
-  if (hap) fs.hess_float = 0, o.evaladmix = o.parental = false;
+  // (joint model: no warm-up, which works on batches of one data set's SNPs)
+  fs.minibatch = hap || joint ? 0 : o.minibatch >= 0 ? o.minibatch : gl ? 0 : 32;
+  if (hap || joint) fs.hess_float = 0, o.evaladmix = o.parental = false;
   // single-precision Hessians: by default for called genotypes with K >= 8 only. With genotype likelihoods
   // (bounds 1e-9, so weights up to ~1e18 next to O(1) ones) the rounded Hessians led runs to other, worse
   // optima on the NGSadmix tutorial data, and the gain at small K is small.
@@ -704,18 +823,52 @@ int main(int argc, char** argv) {
     say("admixer %s\n", VERSION);
     say("Command: %s\n", cmd.c_str());
     const double t0 = omp_get_wtime();
+    // the second input: a PLINK .bed (individuals reordered to the main input's IDs, if it has IDs) or a beagle
+    // file (same individuals, same order)
+    auto with_input2 = [&](auto& DA, const std::vector<std::string>* ids_a) {
+      if (is_beagle(o.input2)) {
+        int sites_in = 0;
+        GLData DB = read_beagle(o.input2, o.glf, &sites_in);
+        DB.exact_hess = o.hess == "exact";
+        say("Input 2: genotype likelihoods (beagle) %s for %d individuals at %d sites; %d sites after filtering "
+            "(minMaf %g, minInd %d); individuals taken in the main input's order\n", o.input2.c_str(), DB.N, sites_in,
+            DB.M, o.glf.minMaf, o.glf.minInd);
+        if (DB.N != DA.N)
+          throw std::runtime_error("--input2 " + o.input2 + " has " + std::to_string(DB.N) + " individuals, the main "
+                                   "input " + std::to_string(DA.N));
+        JointData<std::decay_t<decltype(DA)>, GLData> J(DA, DB, o.input2_weight);
+        analyse(J, o, t0);
+      } else {
+        Genotypes DB = read_genotypes(o.input2);
+        const std::vector<std::string> ib = read_fam_ids(o.input2);
+        if (ids_a) {
+          DB = reorder_individuals(DB, ib, *ids_a, o.input2);
+          say("Input 2: genotypes (PLINK) %s: %d SNPs; individuals matched by IID (.fam column 2)\n", o.input2.c_str(),
+              DB.M);
+        } else {
+          if (DB.N != DA.N)
+            throw std::runtime_error("--input2 " + o.input2 + " has " + std::to_string(DB.N) + " individuals, the "
+                                     "main input " + std::to_string(DA.N));
+          say("Input 2: genotypes (PLINK) %s: %d SNPs; individuals taken in the main input's order (the beagle file has "
+              "no IDs)\n", o.input2.c_str(), DB.M);
+        }
+        JointData<std::decay_t<decltype(DA)>, Genotypes> J(DA, DB, o.input2_weight);
+        analyse(J, o, t0);
+      }
+    };
     if (hap) {
-      HapData D = read_hapclusters(o.input, o.keep, o.snp);
+      HapData D = read_hapclusters(o.input, o.keep, o.snp, o.snp.empty() ? 1 : o.input2_weight);
       say("Input: haplotype clusters (hapla) for %d individuals%s from %d file(s): %d windows, %d clusters\n", D.N,
           o.keep.empty() ? "" : (" (--keep " + o.keep + ")").c_str(), D.nfiles, D.Wc, D.Jc);
       if (!o.snp.empty())
-        say("SNPs from %s: %d inside cluster windows (weighted 1/#SNPs of their window), %ld outside (dropped)\n",
-            o.snp.c_str(), D.M - D.Wc, D.snps_out);
+        say("SNPs from %s: %d inside cluster windows (weighted %g/#SNPs of their window), %ld outside (dropped)\n",
+            o.snp.c_str(), D.M - D.Wc, o.input2_weight, D.snps_out);
       size_t nmis = 0;
       for (uint8_t z : D.Z) nmis += z == 255;
       say("Missing labels: %zu of %zu (%.2f%%)\n", nmis, D.Z.size(), 100.0 * nmis / D.Z.size());
       say("Data read in %.2f sec\n", omp_get_wtime() - t0);
-      analyse(D, o, t0);
+      if (joint) with_input2(D, &D.ids);
+      else analyse(D, o, t0);
     } else if (gl) {
       int sites_in = 0;
       GLData D = read_beagle(o.input, o.glf, &sites_in);
@@ -729,14 +882,20 @@ int main(int argc, char** argv) {
             D.keep.size(), 100.0 * nmis / D.keep.size());
       else
         say("Missing GL entries are used as data (--keep-missing)\n");
-      analyse(D, o, t0);
+      if (joint) with_input2(D, nullptr);
+      else analyse(D, o, t0);
     } else {
       size_t nhet = 0;
       Genotypes D = read_genotypes(o.input, o.pseudohaploid, &nhet);
       if (o.pseudohaploid)
         say("Pseudohaploid analysis: one allele per entry; %zu heterozygous calls (%.3f%% of all) set to a random "
             "allele (fixed hash of SNP and individual number)\n", nhet, 100.0 * nhet / ((double)D.M * D.N));
-      analyse(D, o, t0);
+      if (joint) {
+        const std::vector<std::string> ids = read_fam_ids(o.input);
+        with_input2(D, &ids);
+      } else {
+        analyse(D, o, t0);
+      }
     }
     say("Log written to %s\n", logname.c_str());
   } catch (const std::exception& e) {

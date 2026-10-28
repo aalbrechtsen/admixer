@@ -37,6 +37,12 @@ struct Model {
   const double* q_extra_H = nullptr;
   const double* q_extra_G = nullptr;
   const double* em_extra_T = nullptr;
+  // The other direction (the second input of a joint model, joint.hpp): when set, the Q step writes this Model's
+  // summed Hessians (N x KP, packed) and gradients (N x K) there instead of solving, and the EM step its Q sums
+  // (N x K); Q is then returned unchanged.
+  double* q_out_H = nullptr;
+  double* q_out_G = nullptr;
+  double* em_out_T = nullptr;
   // Newton Hessians from single-precision matrix products (w and Z/Y in float, accumulated in double).
   // The gradient, the per-entry pass and the QPs stay in double, so the fixed points do not change; the
   // Fitter switches it on for the quasi-Newton phase only.
@@ -220,6 +226,15 @@ struct Model {
     for (int i = 0; i < N; i++) {
       double* qo = Q1 + (size_t)i * K;
       const double* q = Q0 + (size_t)i * K;
+      if (em_out_T) {  // joint model: the sums only
+        for (int k = 0; k < K; k++) {
+          double s = 0;
+          for (int t = 0; t < nt; t++) s += Tbuf[(size_t)t * nQ + (size_t)i * K + k];
+          em_out_T[(size_t)i * K + k] = s;
+        }
+        std::copy(q, q + K, qo);
+        continue;
+      }
       if (D.nobs[i] == 0 || fixed(i)) {
         std::copy(q, q + K, qo);
         continue;
@@ -572,7 +587,7 @@ struct Model {
       for (int i = 0; i < N; i++) {
         const double* q = Q0 + (size_t)i * K;
         double* qo = Q1 + (size_t)i * K;
-        if (D.nobs[i] == 0 || fixed(i)) {
+        if (!q_out_H && (D.nobs[i] == 0 || fixed(i))) {
           std::copy(q, q + K, qo);
           continue;
         }
@@ -581,6 +596,12 @@ struct Model {
         for (int sp = 0; sp < nsp; sp++) {
           for (int t = 0; t < kp; t++) hp[t] += HpAll[((size_t)sp * N + i) * kp + t];
           for (int k = 0; k < K; k++) g[k] += GAll[((size_t)sp * N + i) * K + k];
+        }
+        if (q_out_H) {  // joint model: the sums only
+          std::copy(hp.begin(), hp.end(), q_out_H + (size_t)i * kp);
+          std::copy(g.begin(), g.end(), q_out_G + (size_t)i * K);
+          std::copy(q, q + K, qo);
+          continue;
         }
         if (q_extra_H) {
           for (int t = 0; t < kp; t++) hp[t] += q_extra_H[(size_t)i * kp + t];

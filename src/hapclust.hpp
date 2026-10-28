@@ -37,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "io.hpp"
 #include "kernel.hpp"
 #include "linalg.hpp"
 #include "model.hpp"
@@ -190,7 +191,7 @@ inline bool gz_line(gzFile f, std::string& line) {
 //   (printf '#CHROM\tPOS'; bcftools query -l in.bcf | awk '{printf "\t%s",$1}'; echo;
 //    bcftools query -f '%CHROM\t%POS[\t%GT]\n' in.bcf) | gzip > snps.gt.gz
 inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std::string& keepfile,
-                                const std::string& snpfile) {
+                                const std::string& snpfile, double snp_weight = 1) {
   using hapc::read_lines;
   HapData D;
   D.nfiles = pfxs.size();
@@ -264,76 +265,121 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
     std::map<std::string, std::vector<std::array<long, 3>>> iv;
     for (int w = 0; w < D.Wc; w++) iv[wins[w].chr].push_back({wins[w].b, wins[w].e, (long)w});
     for (auto& kv : iv) std::sort(kv.second.begin(), kv.second.end());
-    gzFile fs = gzopen(snpfile.c_str(), "rb");
-    if (!fs) throw std::runtime_error("cannot open " + snpfile);
-    gzbuffer(fs, 1 << 20);
-    std::string line;
-    if (!hapc::gz_line(fs, line) || line.empty() || line[0] != '#')
-      throw std::runtime_error(snpfile + ": expected a header line '#CHROM POS id1 id2 ...'");
-    std::vector<std::string> hdr;
-    {
-      std::istringstream is(line);
-      std::string t;
-      while (is >> t) hdr.push_back(t);
-    }
-    std::map<std::string, int> col;
-    for (size_t c = 2; c < hdr.size(); c++) col[hdr[c]] = c - 2;
-    std::vector<int> scol(D.N);
-    for (int i = 0; i < D.N; i++) {
-      auto it = col.find(D.ids[i]);
-      if (it == col.end()) throw std::runtime_error("sample " + D.ids[i] + " is missing from " + snpfile);
-      scol[i] = it->second;
-    }
-    const int S = hdr.size() - 2;
     std::vector<int> parent;
-    std::vector<uint8_t> all(2 * (size_t)S);
-    long lineno = 1;
-    while (hapc::gz_line(fs, line)) {
-      lineno++;
-      if (line.empty()) continue;
-      const char* p = line.c_str();
-      const char* t = std::strchr(p, '\t');
-      if (!t) throw std::runtime_error(snpfile + ": bad line " + std::to_string(lineno));
-      const std::string chr = hapc::strip_chr(std::string(p, t));
-      char* e;
-      const long pos = std::strtol(t + 1, &e, 10);
+    // the window of a SNP at chr:pos (hapla's rule), or -1
+    auto window_of = [&](const std::string& chr, long pos) -> int {
       auto ivc = iv.find(chr);
-      if (ivc == iv.end()) {
-        D.snps_out++;
-        continue;
-      }
+      if (ivc == iv.end()) return -1;
       const auto& v = ivc->second;
       auto it = std::upper_bound(v.begin(), v.end(), std::array<long, 3>{pos, LONG_MAX, LONG_MAX});
-      if (it == v.begin() || pos > (*(it - 1))[1]) {
-        D.snps_out++;
-        continue;
+      if (it == v.begin() || pos > (*(it - 1))[1]) return -1;
+      return (int)(*(it - 1))[2];
+    };
+    if (ends_with(snpfile, ".bed")) {
+      // PLINK: allele 1 = A2 of the .bim (copies of A2 in the .bed), individuals matched by IID (.fam column 2)
+      const std::string pre = snpfile.substr(0, snpfile.size() - 4);
+      std::map<std::string, int> col;
+      int S = 0;
+      for (const auto& line : read_lines(pre + ".fam")) {
+        std::istringstream is(line);
+        std::string fid, iid;
+        if (!(is >> fid >> iid)) throw std::runtime_error("bad line in " + pre + ".fam: " + line);
+        col[iid] = S++;
       }
-      parent.push_back((*(it - 1))[2]);
-      for (int s = 0; s < S; s++) {
-        if (*e != '\t') throw std::runtime_error(snpfile + ": too few genotypes on line " + std::to_string(lineno));
-        const char* g = e + 1;
-        const char a = g[0], b = (g[1] == '|' || g[1] == '/') ? g[2] : 0;
-        if ((a != '0' && a != '1' && a != '.') || (b != '0' && b != '1' && b != '.'))
-          throw std::runtime_error(snpfile + ": genotypes must be diploid and biallelic (a|b), line " +
-                                   std::to_string(lineno));
-        all[2 * s] = a == '.' ? 255 : a - '0';
-        all[2 * s + 1] = b == '.' ? 255 : b - '0';
-        e = (char*)g + 3;
-        while (*e && *e != '\t') e++;
-      }
-      const size_t g0 = D.S.G.size();
-      D.S.G.resize(g0 + (size_t)D.N);
+      std::vector<int> scol(D.N);
       for (int i = 0; i < D.N; i++) {
-        const uint8_t a = all[2 * scol[i]], b = all[2 * scol[i] + 1];
-        D.S.G[g0 + i] = (uint8_t)((a == 1) + (b == 1) + 4 * ((a == 0) + (b == 0)));
+        auto it = col.find(D.ids[i]);
+        if (it == col.end()) throw std::runtime_error("sample " + D.ids[i] + " is missing from " + pre + ".fam");
+        scol[i] = it->second;
       }
-      D.C.push_back(2);
+      const Genotypes G = read_bed(snpfile);
+      int j = 0;
+      for (const auto& line : read_lines(pre + ".bim")) {
+        std::istringstream is(line);
+        std::string chr, id;
+        double cm;
+        long pos;
+        if (!(is >> chr >> id >> cm >> pos)) throw std::runtime_error("bad line in " + pre + ".bim: " + line);
+        const int w = window_of(hapc::strip_chr(chr), pos);
+        if (w < 0) {
+          D.snps_out++, j++;
+          continue;
+        }
+        parent.push_back(w);
+        const size_t g0 = D.S.G.size();
+        D.S.G.resize(g0 + (size_t)D.N);
+        for (int i = 0; i < D.N; i++) {
+          const uint8_t g = G.get(j, scol[i]);
+          D.S.G[g0 + i] = g == 3 ? 0 : (uint8_t)(g + 4 * (2 - g));
+        }
+        D.C.push_back(2);
+        j++;
+      }
+    } else {
+      gzFile fs = gzopen(snpfile.c_str(), "rb");
+      if (!fs) throw std::runtime_error("cannot open " + snpfile);
+      gzbuffer(fs, 1 << 20);
+      std::string line;
+      if (!hapc::gz_line(fs, line) || line.empty() || line[0] != '#')
+        throw std::runtime_error(snpfile + ": expected a header line '#CHROM POS id1 id2 ...'");
+      std::vector<std::string> hdr;
+      {
+        std::istringstream is(line);
+        std::string t;
+        while (is >> t) hdr.push_back(t);
+      }
+      std::map<std::string, int> col;
+      for (size_t c = 2; c < hdr.size(); c++) col[hdr[c]] = c - 2;
+      std::vector<int> scol(D.N);
+      for (int i = 0; i < D.N; i++) {
+        auto it = col.find(D.ids[i]);
+        if (it == col.end()) throw std::runtime_error("sample " + D.ids[i] + " is missing from " + snpfile);
+        scol[i] = it->second;
+      }
+      const int S = hdr.size() - 2;
+      std::vector<uint8_t> all(2 * (size_t)S);
+      long lineno = 1;
+      while (hapc::gz_line(fs, line)) {
+        lineno++;
+        if (line.empty()) continue;
+        const char* p = line.c_str();
+        const char* t = std::strchr(p, '\t');
+        if (!t) throw std::runtime_error(snpfile + ": bad line " + std::to_string(lineno));
+        const std::string chr = hapc::strip_chr(std::string(p, t));
+        char* e;
+        const long pos = std::strtol(t + 1, &e, 10);
+        const int w = window_of(chr, pos);
+        if (w < 0) {
+          D.snps_out++;
+          continue;
+        }
+        parent.push_back(w);
+        for (int s = 0; s < S; s++) {
+          if (*e != '\t') throw std::runtime_error(snpfile + ": too few genotypes on line " + std::to_string(lineno));
+          const char* g = e + 1;
+          const char a = g[0], b = (g[1] == '|' || g[1] == '/') ? g[2] : 0;
+          if ((a != '0' && a != '1' && a != '.') || (b != '0' && b != '1' && b != '.'))
+            throw std::runtime_error(snpfile + ": genotypes must be diploid and biallelic (a|b), line " +
+                                     std::to_string(lineno));
+          all[2 * s] = a == '.' ? 255 : a - '0';
+          all[2 * s + 1] = b == '.' ? 255 : b - '0';
+          e = (char*)g + 3;
+          while (*e && *e != '\t') e++;
+        }
+        const size_t g0 = D.S.G.size();
+        D.S.G.resize(g0 + (size_t)D.N);
+        for (int i = 0; i < D.N; i++) {
+          const uint8_t a = all[2 * scol[i]], b = all[2 * scol[i] + 1];
+          D.S.G[g0 + i] = (uint8_t)((a == 1) + (b == 1) + 4 * ((a == 0) + (b == 0)));
+        }
+        D.C.push_back(2);
+      }
+      gzclose(fs);
     }
-    gzclose(fs);
     if (parent.empty()) throw std::runtime_error(snpfile + ": no SNP lies inside a cluster window");
     std::vector<int> cnt(D.Wc, 0);
     for (int w : parent) cnt[w]++;
-    for (int w : parent) D.wt.push_back(1.0 / cnt[w]);
+    for (int w : parent) D.wt.push_back(snp_weight / cnt[w]);
     D.S.M = parent.size();
     D.S.wt.assign(D.wt.begin() + D.Wc, D.wt.end());
   }
@@ -402,12 +448,13 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
 }
 
 // INPUT = PREFIX.bca (one cluster set) or a file with one prefix per line (hapla's --filelist)
-inline HapData read_hapclusters(const std::string& input, const std::string& keepfile, const std::string& snpfile) {
+inline HapData read_hapclusters(const std::string& input, const std::string& keepfile, const std::string& snpfile,
+                                double snp_weight = 1) {
   std::vector<std::string> pfxs;
   if (input.size() > 4 && input.compare(input.size() - 4, 4, ".bca") == 0) pfxs.push_back(input.substr(0, input.size() - 4));
   else pfxs = hapc::read_lines(input);
   if (pfxs.empty()) throw std::runtime_error(input + " lists no cluster prefixes");
-  return read_hapclusters(pfxs, keepfile, snpfile);
+  return read_hapclusters(pfxs, keepfile, snpfile, snp_weight);
 }
 
 namespace hapc {
@@ -622,6 +669,11 @@ struct HapModel {
   mutable Model<SnpCounts> sm;
   mutable std::vector<double> xs, ys;  // [F (Ms x K), Q] for the SNP Model; ys: its output
   mutable std::vector<double> QH, QG;  // the cluster windows' Q-step Hessians (N x KP) and gradients (N x K)
+  // terms of the second input of a joint model (joint.hpp), as Model's hooks: added to the Q step's Hessians and
+  // gradients and to the EM step's Q sums. Null: none.
+  const double* q_extra_H = nullptr;
+  const double* q_extra_G = nullptr;
+  const double* em_extra_T = nullptr;
 
   HapModel(const HapData& d, int k)
       : D(d), K(k), nP((size_t)d.J * k), nQ((size_t)d.N * k), Ms(d.M - d.Wc), sm(d.S, k) {
@@ -738,6 +790,10 @@ struct HapModel {
           hapc::em_row<decltype(kc)::value>(D.Wc, K, D.Zt.data() + (size_t)i * D.Wc * 2, D.off.data(), D.wt.data(), P,
                                             Q + (size_t)i * K, QG.data() + (size_t)i * K);
         });
+    }
+    if (em_extra_T) {
+#pragma omp parallel for schedule(static)
+      for (size_t u = 0; u < nQ; u++) QG[u] += em_extra_T[u];
     }
     double s = 0;
     for (double v : part) s += v;
@@ -1018,6 +1074,12 @@ struct HapModel {
                                            Q0 + (size_t)i * K, Zp.data(), QH.data() + (size_t)i * kp,
                                            QG.data() + (size_t)i * K);
       });
+    if (q_extra_H) {
+#pragma omp parallel for schedule(static)
+      for (size_t u = 0; u < (size_t)D.N * kp; u++) QH[u] += q_extra_H[u];
+#pragma omp parallel for schedule(static)
+      for (size_t u = 0; u < nQ; u++) QG[u] += q_extra_G[u];
+    }
     if (Ms) {
       snp_get(P, nullptr);
       sm.q_extra_H = QH.data(), sm.q_extra_G = QG.data();

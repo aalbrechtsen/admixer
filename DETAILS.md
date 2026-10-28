@@ -125,6 +125,22 @@ European subset, 785 individuals, with hapla clusters of 22 chromosomes and LD-p
 * tests/run_tests.sh: a 150-window subset of the chr20 clusters (one file and the same split in two), with
   `--keep` and 600 SNPs.
 
+## Two inputs (`--input2`)
+
+**Model** (src/joint.hpp). log L = log L_1(P_1, Q) + W log L_2(P_2, Q) for two inputs for the same individuals,
+each with its own model and P, x = [P_1, P_2, Q]. The P steps are each model's own Newton/QP steps (a Newton step
+does not depend on W). The Q step sums the two models' per-individual Hessians and gradients, the second times W
+(Model's `q_out_*` and `q_extra_*` hooks), before one QP per row; the EM step sums their Q statistics likewise.
+The Fitter's quasi-Newton acceleration and stopping rule are unchanged; the mini-batch warm-up is off (it batches
+one data set's SNPs). Optimality: P, the larger of the two models' checks; Q, the largest change of a Q entry in
+one joint Newton/QP step. Haplotype clusters with SNPs (`.bed` or `.gt.gz`) are not this joint model but the
+hapla model with per-window SNP weights (above), the SNP weights times W.
+
+**Checks** (tests/run_tests.sh). The same `.bed` as both inputs with W = 2: log L = 3 × that of the single run and
+the same Q (max |dQ| 8e-6). Clusters with the SNPs as `--input2=.bed`: the same Q and log L as `--snp=.gt.gz`.
+`.bed` + beagle, beagle + `.bed` (W = 0.5) and clusters + beagle converge (KKT Q < 1e-6), also with `--search`
+and `--conv --search`.
+
 ## Convergence test (`--conv`)
 
 Hard data sets can have several local optima, so one run may not find the best solution.
