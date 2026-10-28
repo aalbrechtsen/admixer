@@ -136,13 +136,26 @@ one data set's SNPs). Optimality: P, the larger of the two models' checks; Q, th
 one joint Newton/QP step. Haplotype clusters with SNPs (`.bed` or `.gt.gz`) are not this joint model but the
 hapla model with per-window SNP weights (above), the SNP weights times W.
 
+**Auto weights** (`--input2-weight=auto`, the default). With haplotype clusters as the main input, a site of the
+second input in cluster window w gets weight 1/n_w, n_w = the second input's sites in w (hapla's rule places a
+site in the last window starting at or before it, if that window ends at or after it), so every window counts
+once in each input. For SNPs (`.bed`, `.gt.gz`) these are the hapla model's SNP weights; beagle sites get their
+positions from the marker names (`chr_pos`, split at the last `_`) and the joint model's per-site weights. Sites
+of weight 0 (outside every window, or 0 in a weight file) leave the model, because a site with no weight has no
+curvature in its P. Without clusters the weights are 1. A number W multiplies the auto weights. With weights,
+the constant of the GL likelihood (log of the mean GL over the entries left out) is weighted as well.
+
 **Weights per site** (`--input2-weight=FILE`; `Weighted<Data>` in joint.hpp). The second input's data are
 wrapped: its per-entry kernels are called row by row, and each site's log-likelihood, EM ratios and Newton
 quantities (d, w) are multiplied by its weight, so the P steps are unchanged and the Q step, the EM step and
 log L are weighted. Without a file the tiles are forwarded unchanged (the same results as before). For haplotype
 clusters + SNPs the file's weights replace the SNP weights of the hapla model.
 
-**Checks** (tests/run_tests.sh). A weight file of 2s gives the same log L and Q as `--input2-weight=2`, also in
+**Checks** (tests/run_tests.sh). Clusters + a beagle file of the test SNPs (GL 1 for the called genotype): auto
+places 600 sites in 150 windows and leaves the 70 outside out; started from the clusters + `.bed` fit, it stays
+there (max |dQ| 1e-4), with log L = that fit's + Σ_j w_j (hets_j) log 2 = 11,768.08 (the binomial factor of the
+GLs) to 0.01. From seed 1 the two models stop 0.011 apart in Q on a flat ridge (log L equal to 0.005 after the
+constant). A weight file of 2s gives the same log L and Q as `--input2-weight=2`, also in
 the `ID weight` form; hapla's weights written as a file reproduce the default clusters + SNP fit. The same `.bed`
 as both inputs with W = 2: log L = 3 × that of the single run and
 the same Q (max |dQ| 8e-6). Clusters with the SNPs as `--input2=.bed`: the same Q and log L as `--snp=.gt.gz`.

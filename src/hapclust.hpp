@@ -195,6 +195,18 @@ struct HapData {
   SnpCounts S;                     // the SNPs (windows Wc..M-1) as weighted allele counts
   std::vector<int> nobs;           // observed haplotypes per individual
   std::vector<std::string> ids;    // individuals (as in the .ids files, after --keep)
+  // the cluster windows' intervals per chromosome ('chr' stripped), sorted by start: {start, end, window}
+  std::map<std::string, std::vector<std::array<long, 3>>> iv;
+  // the cluster window of a site at chr:pos, or -1: the last window starting at or before it, if that window ends
+  // at or after it (hapla's rule for its SNPs)
+  int window_of(const std::string& chr, long pos) const {
+    auto ivc = iv.find(chr);
+    if (ivc == iv.end()) return -1;
+    const auto& v = ivc->second;
+    auto it = std::upper_bound(v.begin(), v.end(), std::array<long, 3>{pos, LONG_MAX, LONG_MAX});
+    if (it == v.begin() || pos > (*(it - 1))[1]) return -1;
+    return (int)(*(it - 1))[2];
+  }
   double ll_offset() const { return 0; }
 };
 
@@ -305,24 +317,13 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
   }
   D.Wc = D.C.size();
   D.wt.assign(D.Wc, 1.0);
+  for (int w = 0; w < D.Wc; w++) D.iv[wins[w].chr].push_back({wins[w].b, wins[w].e, (long)w});
+  for (auto& kv : D.iv) std::sort(kv.second.begin(), kv.second.end());
   if (!snpfile.empty()) {
-    // window intervals per chromosome sorted by start; a SNP belongs to the last window starting at or before
-    // it, if it ends at or after it (hapla's rule)
-    std::map<std::string, std::vector<std::array<long, 3>>> iv;
-    for (int w = 0; w < D.Wc; w++) iv[wins[w].chr].push_back({wins[w].b, wins[w].e, (long)w});
-    for (auto& kv : iv) std::sort(kv.second.begin(), kv.second.end());
     std::vector<int> parent;
     std::vector<double> fw;  // the SNPs' weights from --input2-weight=FILE
     size_t nlines = 0;       // SNP lines read
-    // the window of a SNP at chr:pos (hapla's rule), or -1
-    auto window_of = [&](const std::string& chr, long pos) -> int {
-      auto ivc = iv.find(chr);
-      if (ivc == iv.end()) return -1;
-      const auto& v = ivc->second;
-      auto it = std::upper_bound(v.begin(), v.end(), std::array<long, 3>{pos, LONG_MAX, LONG_MAX});
-      if (it == v.begin() || pos > (*(it - 1))[1]) return -1;
-      return (int)(*(it - 1))[2];
-    };
+    auto window_of = [&](const std::string& chr, long pos) { return D.window_of(chr, pos); };
     if (ends_with(snpfile, ".bed")) {
       // PLINK: allele 1 = A2 of the .bim (copies of A2 in the .bed), individuals matched by IID (.fam column 2)
       const std::string pre = snpfile.substr(0, snpfile.size() - 4);

@@ -359,6 +359,24 @@ awk 'NR == FNR { if ($1 !~ /^#/) { sub(/^chr/, "", $1); nw++; c[nw] = $1; b[nw] 
 run hap_wf hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.bed --input2-weight=w_hapla.txt
 ok "hap --input2-weight=FILE with hapla's weights = the default (log L)" "a < 1e-3 && a > -1e-3" \
   "$(awk -v a="$(ll_of hap_wf.3.log)" -v b="$(ll_of hap_in2.3.log)" 'BEGIN{print a - b}')"
+# --input2-weight=auto (the default): clusters + beagle sites placed in the windows by their marker names (chr_pos),
+# 1/(sites in the window); the beagle of the test SNPs (GL 1 for the called genotype) is then the clusters + .bed
+# model, up to the constant sum_j w_j (hets_j) log 2 = 11768.0795 of the GLs
+run hap_bgl hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.beagle.gz --minMaf=0
+ok "hap + beagle auto: 600 sites in 150 windows, 70 outside left out" "a == 1 && b == 1" \
+  "$(grep -c '600 sites in 150 windows' hap_bgl.3.log)" "$(grep -c '70 sites of weight 0' hap_bgl.3.log)"
+run hap_bgl_a hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.beagle.gz --minMaf=0 --input2-weight=auto
+ok "hap + beagle: the default is --input2-weight=auto" "a == 0" "$(cmp -s hap_bgl.3.Q hap_bgl_a.3.Q; echo $?)"
+run hap_bgl_q hapc.bca 3 --keep=hapc.keep --input2=hapc_snp.beagle.gz --minMaf=0 --Qin=hap_in2.3.Q
+read -r qmax qms qrmse < <("$ROOT/tests/qdist" hap_bgl_q.3.Q hap_in2.3.Q 3)
+ok "hap + beagle auto from the clusters + .bed fit stays there (max |dQ| < 1e-3)" "a < 1e-3" "$qmax"
+ok "hap + beagle auto: log L = clusters + .bed + the GL constant (+-0.05)" "a < 0.05 && a > -0.05" \
+  "$(awk -v a="$(ll_of hap_bgl_q.3.log)" -v b="$(ll_of hap_in2.3.log)" 'BEGIN{print a - b - 11768.0795}')"
+run joint_auto sim.bed 3 -s 1 --input2=sim_d3.beagle.gz
+ok "joint .bed + beagle: auto has no regions (1 per site)" "a == 1" "$(grep -c 'no haplotype-cluster windows' joint_auto.3.log)"
+zcat hapc_snp.beagle.gz | awk 'NR == 1 {print; next} {$1 = "m" NR; print}' OFS='\t' | gzip > bgl_nopos.beagle.gz
+run hap_nopos hapc.bca 3 --keep=hapc.keep --input2=bgl_nopos.beagle.gz --minMaf=0
+ok "hap + beagle auto: marker names without a position are rejected" "a != 0" "$(cat hap_nopos.rc)"
 run joint_e1 sim.bed 3 --input2=hapc.bca; ok "--input2 with haplotype clusters second is rejected" "a != 0" "$(cat joint_e1.rc)"
 run joint_e2 sim.bed 3 --input2=sim.bed --supervised; ok "--input2 --supervised is rejected" "a != 0" "$(cat joint_e2.rc)"
 run hap_e1 hapc.bca 3 --supervised; ok "hap: --supervised is rejected" "a != 0" "$(cat hap_e1.rc)"

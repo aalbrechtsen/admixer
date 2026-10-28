@@ -112,7 +112,7 @@ extension (`data`) as prefix:
 | `--Qin=FILE` | start from this Q (e.g. `NAME.K.Q` of an earlier run) instead of a random start; P is fitted to it |
 | `--Pin=FILE` | with `--Qin`: start from this P as well (`NAME.K.P.gz` or `.P`; for beagle input, the sites kept by the same filters) |
 | `--input2=FILE` | a second input for the same individuals (`.bed` or beagle; with haplotype clusters also `.gt.gz`), fitted jointly with one Q; see below |
-| `--input2-weight=W` | the weight of the second input's log-likelihood (default 1), or a file with a weight per site of the second input (see below) |
+| `--input2-weight=auto\|W\|FILE` | the weights of the second input's sites: `auto` (default) makes each haplotype-cluster window count the same in both inputs; W multiplies the auto weights; FILE gives a weight per site (see below) |
 | `--no-evaladmix` | do not compute the evalAdmix correlation of residuals |
 | `--evaladmix` | compute it even for more than 20,000 individuals |
 | `--parental` | also estimate the parents' admixture proportions (`data.K.parental`) |
@@ -197,9 +197,9 @@ admixer all.filelist 4 --Qin=hapla.K4.s42.Q                 # continue a solutio
 
 * `--keep=FILE`: only the individuals listed (one ID per line); they keep the order of the `.ids` files.
 * `--input2=FILE` (or `--snp=FILE`): SNPs, as `hapla admix --bcf` of [rdc143/hapla](https://github.com/rdc143/hapla):
-  each SNP inside a cluster window is added as a two-allele window with weight W/(number of SNPs in that
-  window), so that the SNPs of a window together count W times as much as its clusters (W = `--input2-weight`,
-  default 1); SNPs outside every window are dropped. The model uses the genotypes, not the phase. FILE is a PLINK
+  each SNP inside a cluster window is added as a two-allele window with weight 1/(number of SNPs in that
+  window) (`--input2-weight=auto`, the default; times W with `--input2-weight=W`), so that the SNPs of a window
+  together count as much as its clusters; SNPs outside every window are dropped. The model uses the genotypes, not the phase. FILE is a PLINK
   `.bed` (individuals matched by the IID of the `.fam`, positions from the `.bim`; allele 1 = A2) or gzipped text
   with a header line `#CHROM POS id1 id2 ...` and one line per SNP `chrom pos a|b a|b ...` (`.` = missing
   allele); from a BCF:
@@ -222,7 +222,8 @@ admixer all.filelist 4 --Qin=hapla.K4.s42.Q                 # continue a solutio
 ### Two inputs for the same individuals (`--input2`)
 
 `--input2=FILE` adds a second data set for the same individuals, and both are fitted with one Q:
-log L = log L(input) + W log L(input2), W = `--input2-weight` (default 1), each input with its own P. Any pair of
+log L = log L(input) + Σ_j w_j log L_j(input2), with a weight w_j for each site j of the second input, and each
+input with its own P. Any pair of
 a PLINK `.bed` and a beagle file works (e.g. array genotypes and low-depth sequencing GLs of other SNPs), and
 haplotype clusters with a beagle file; haplotype clusters with SNPs (`.bed` or `.gt.gz`) use hapla's per-window
 weights (above). Individuals are matched by ID where both inputs have IDs (`.fam` IID, `.ids`); a beagle file has
@@ -236,7 +237,18 @@ both inputs unless you mean to count them twice.
 admixer array.bed 6 --input2=lowdepth.beagle.gz --input2-weight=0.5
 ```
 
-`--input2-weight=FILE` gives each site of the second input its own weight (e.g. from LD), in place of W: either
+**Weights** (`--input2-weight`):
+* `auto` (the default): with haplotype clusters as the main input, every cluster window (a region) counts the same
+  in both inputs. A site of the second input in window w weighs 1/(sites of the second input in w): if 15 SNPs lie
+  in a window, each of them weighs 1/15, so together they count as much as the window's clusters. This is hapla's
+  weighting of `hapla admix --bcf`. SNPs from a `.bed` or `.gt.gz` are placed by their positions, beagle sites by
+  their marker names (ANGSD's `chr_pos`; a leading `chr` is ignored); sites outside every window are left out (the
+  log says how many). Without haplotype clusters there are no regions, and every site weighs 1.
+* a number W: the auto weights times W (e.g. `--input2-weight=0.5`: the SNPs of a window together count half as
+  much as its clusters; without clusters, every site weighs 0.5).
+* a file: a weight per site, used as given (no division by the sites per window).
+
+`--input2-weight=FILE` gives each site of the second input its own weight (e.g. from LD): either
 one weight per line, in the order of the input's sites (every site of the file, before the beagle filters), or
 lines `ID weight` (the SNP ID of the `.bim`, the beagle marker name, or `chrom:pos` for a `.gt.gz`). A beagle file
 whose filters removed sites needs the `ID weight` form. With haplotype clusters + SNPs the file's weights are used

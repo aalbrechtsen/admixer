@@ -12,8 +12,51 @@
 #include <type_traits>
 #include <vector>
 
+#include "beagle.hpp"
 #include "hapclust.hpp"
 #include "model.hpp"
+
+// The constant of row j of GL data: log(mean GL) summed over its entries left out of the model (GLData::ll_const)
+inline double gl_row_const(const GLData& D, int j) {
+  double lc = 0;
+  for (int i = 0; i < D.N; i++)
+    if (!D.krow(j)[i]) {
+      const float* g = D.row(j) + 3 * (size_t)i;
+      lc += std::log(((double)g[0] + g[1] + g[2]) / 3.0);
+    }
+  return lc;
+}
+// Keep only the sites j with keep[j] (sites of weight 0 have no curvature in P, so they leave the model)
+inline void keep_sites(GLData& D, const std::vector<char>& keep) {
+  int m = 0;
+  double lc = 0;
+  for (int j = 0; j < D.M; j++) {
+    if (!keep[j]) continue;
+    lc += gl_row_const(D, j);
+    if (m != j) {
+      std::copy(D.gl.begin() + (size_t)j * 3 * D.N, D.gl.begin() + (size_t)(j + 1) * 3 * D.N, D.gl.begin() + (size_t)m * 3 * D.N);
+      std::copy(D.keep.begin() + (size_t)j * D.N, D.keep.begin() + (size_t)(j + 1) * D.N, D.keep.begin() + (size_t)m * D.N);
+      D.ids[m] = D.ids[j];
+    }
+    m++;
+  }
+  D.M = m, D.ll_const = lc;
+  D.gl.resize((size_t)m * 3 * D.N), D.keep.resize((size_t)m * D.N), D.ids.resize(m);
+  D.nobs.assign(D.N, 0);
+  for (int j = 0; j < m; j++)
+    for (int i = 0; i < D.N; i++) D.nobs[i] += D.krow(j)[i];
+}
+inline void keep_sites(Genotypes& D, const std::vector<char>& keep) {
+  int m = 0;
+  for (int j = 0; j < D.M; j++) {
+    if (!keep[j]) continue;
+    if (m != j) std::copy(D.G.begin() + (size_t)j * D.bpr, D.G.begin() + (size_t)(j + 1) * D.bpr, D.G.begin() + (size_t)m * D.bpr);
+    m++;
+  }
+  D.M = m;
+  D.G.resize((size_t)m * D.bpr);
+  D.count_observed();
+}
 
 // The second input's data with a weight per site (--input2-weight=FILE): forwards the per-entry kernels of Data row
 // by row and scales each row's log-likelihood, EM ratios and Newton quantities by its weight (the P steps are
@@ -25,8 +68,16 @@ struct Weighted {
   std::vector<double> w;  // per site; empty: all 1
   int M, N;
   const std::vector<int>& nobs;
-  explicit Weighted(const Data& d_, std::vector<double> w_ = {}) : d(d_), w(std::move(w_)), M(d_.M), N(d_.N), nobs(d_.nobs) {}
-  double ll_offset() const { return d.ll_offset(); }
+  double off = 0;  // the data type's constant, weighted
+  explicit Weighted(const Data& d_, std::vector<double> w_ = {}) : d(d_), w(std::move(w_)), M(d_.M), N(d_.N), nobs(d_.nobs) {
+    off = d.ll_offset();
+    if constexpr (std::is_same_v<Data, GLData>)
+      if (!w.empty()) {
+        off = 0;
+        for (int j = 0; j < M; j++) off += w[j] * gl_row_const(d, j);
+      }
+  }
+  double ll_offset() const { return off; }
   double tile_ll(int j0, int jn, int i0, int in, const double* H, double lo, double hi, bool all = false) const {
     if (w.empty()) return d.tile_ll(j0, jn, i0, in, H, lo, hi, all);
     double ll = 0;

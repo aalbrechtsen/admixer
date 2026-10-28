@@ -114,10 +114,13 @@ static void usage(int code) {
       "                      in hapla admix --bcf (--snp), times W. Individuals are matched by ID where both inputs\n"
       "                      have IDs (.fam IID, .ids); a beagle file must list the same individuals in the same\n"
       "                      order. No warm-up, --supervised, -P, --svd, --Pin, --from, evalAdmix or parental output\n"
-      "  --input2-weight=W   the weight W of the second input (default 1), or FILE: a weight per site of the second\n"
-      "                      input, one per line in the input's order (all its sites, before filters), or 'ID weight'\n"
-      "                      lines (.bim SNP ID, beagle marker, chrom:pos for .gt.gz); with clusters + SNPs the\n"
-      "                      file's weights replace hapla's 1/(SNPs in the window)\n"
+      "  --input2-weight=auto|W|FILE  the weights of the second input's sites. auto (default): with haplotype clusters\n"
+      "                      as the main input, each cluster window (region) counts the same in both inputs: a site\n"
+      "                      in a window with 15 sites of the second input weighs 1/15 (beagle sites are placed by\n"
+      "                      their marker names, chr_pos; sites outside every window are left out); without clusters\n"
+      "                      every site weighs 1. W: the auto weights times W. FILE: a weight per site, as given: one\n"
+      "                      per line in the input's order (all its sites, before filters), or 'ID weight' lines\n"
+      "                      (.bim SNP ID, beagle marker, chrom:pos for .gt.gz)\n"
       "haplotype cluster (hapla) input, the model of hapla admix:\n"
       "  --keep=FILE         use only the individuals listed in FILE (one ID per line, as in the .ids files)\n"
       "  --snp=FILE          add phased SNPs as in hapla admix --bcf (rdc143/hapla): each SNP inside a cluster window\n"
@@ -166,8 +169,11 @@ struct Options {
   std::string qin, pin;  // --Qin/--Pin: start from this Q (and P)
   std::string keep, snp;  // haplotype clusters: --keep, --snp
   std::string input2;     // --input2: a second input for the same individuals (joint model, shared Q)
+  // --input2-weight: auto (default: each haplotype-cluster window counts the same in both inputs, a second-input site
+  // in window w weighs 1/(second-input sites in w)), a number W (auto x W), or FILE (a weight per site, as given)
   double input2_weight = 1;
-  std::string input2_wfile;  // --input2-weight=FILE: a weight per site of the second input
+  bool input2_wnum = false;  // a number was given
+  std::string input2_wfile;
   SearchSettings ss;
   bool search = false;  // --search
   int svd = 0;          // --svd: SVD/ALS start (the first run of --conv)
@@ -682,7 +688,8 @@ int main(int argc, char** argv) {
       const std::string v = opt_value(argc, argv, a, "--input2-weight");
       char* e;
       const double w = std::strtod(v.c_str(), &e);
-      if (!v.empty() && !*e) o.input2_weight = w;
+      if (v == "auto") o.input2_weight = 1, o.input2_wnum = false, o.input2_wfile.clear();
+      else if (!v.empty() && !*e) o.input2_weight = w, o.input2_wnum = true, o.input2_wfile.clear();
       else o.input2_wfile = v;
     }
     else if (s.rfind("--input2", 0) == 0) o.input2 = opt_value(argc, argv, a, "--input2");
@@ -853,7 +860,54 @@ int main(int argc, char** argv) {
           mn, sum / w.size(), mx);
       return w;
     };
+    // auto weights of beagle sites with haplotype clusters as the main input: the sites' positions from their marker
+    // names (ANGSD's chr_pos), 1/(sites in the window), 0 outside every window
+    auto auto_weights = [&](const HapData& H, const std::vector<std::string>& markers) {
+      std::vector<double> w;
+      std::vector<int> win(markers.size());
+      std::vector<int> cnt(H.Wc, 0);
+      for (size_t j = 0; j < markers.size(); j++) {
+        const std::string& m = markers[j];
+        const size_t u = m.rfind('_');
+        char* e = nullptr;
+        const long pos = u == std::string::npos ? 0 : std::strtol(m.c_str() + u + 1, &e, 10);
+        if (u == std::string::npos || u == 0 || !e || *e || e == m.c_str() + u + 1) {
+          if (!o.input2_wnum)
+            throw std::runtime_error("--input2-weight=auto: marker " + m + " of " + o.input2 + " has no position "
+                                     "(chr_pos), so its window is unknown; give --input2-weight=1 (the same weight for "
+                                     "every site) or a weight file");
+          say("Input 2 weights: the markers have no positions (e.g. %s), so every site weighs %g\n", m.c_str(),
+              o.input2_weight);
+          return w;
+        }
+        win[j] = H.window_of(hapc::strip_chr(m.substr(0, u)), pos);
+        if (win[j] >= 0) cnt[win[j]]++;
+      }
+      w.resize(markers.size());
+      int nw = 0;
+      for (int c : cnt) nw += c > 0;
+      for (size_t j = 0; j < w.size(); j++) w[j] = win[j] >= 0 ? 1.0 / cnt[win[j]] : 0.0;
+      say("Input 2 weights: auto, each haplotype-cluster window counts once: %zu sites in %d windows weighted "
+          "1/(sites in their window) x %g\n", w.size() - std::count(win.begin(), win.end(), -1), nw, o.input2_weight);
+      return w;
+    };
+    // sites of weight 0 leave the model (no curvature in P)
+    auto drop_zero = [&](auto& DB, std::vector<double>& w) {
+      std::vector<char> keep(w.size());
+      int nz = 0;
+      for (size_t j = 0; j < w.size(); j++) nz += !(keep[j] = w[j] > 0);
+      if (!nz) return;
+      keep_sites(DB, keep);
+      w.erase(std::remove(w.begin(), w.end(), 0.0), w.end());
+      say("Input 2: %d sites of weight 0 (outside every cluster window, or 0 in the weight file) left out; %d sites in "
+          "the model (and in NAME.K.input2.P.gz)\n", nz, DB.M);
+    };
+    auto no_regions = [&]() {
+      if (sw.empty())
+        say("Input 2 weights: auto; no haplotype-cluster windows (regions), so every site weighs %g\n", o.input2_weight);
+    };
     auto with_input2 = [&](auto& DA, const std::vector<std::string>* ids_a) {
+      constexpr bool hap_a = std::is_same_v<std::decay_t<decltype(DA)>, HapData>;
       if (is_beagle(o.input2)) {
         int sites_in = 0;
         GLData DB = read_beagle(o.input2, o.glf, &sites_in);
@@ -864,7 +918,14 @@ int main(int argc, char** argv) {
         if (DB.N != DA.N)
           throw std::runtime_error("--input2 " + o.input2 + " has " + std::to_string(DB.N) + " individuals, the main "
                                    "input " + std::to_string(DA.N));
-        const Weighted<GLData> WB(DB, site_weights(DB.ids, sites_in));
+        std::vector<double> w = site_weights(DB.ids, sites_in);
+        if constexpr (hap_a) {
+          if (sw.empty()) w = auto_weights(DA, DB.ids);
+        } else {
+          no_regions();
+        }
+        drop_zero(DB, w);
+        const Weighted<GLData> WB(DB, std::move(w));
         JointData<std::decay_t<decltype(DA)>, Weighted<GLData>> J(DA, WB, o.input2_weight);
         analyse(J, o, t0);
       } else {
@@ -891,7 +952,10 @@ int main(int argc, char** argv) {
           }
           if ((int)snp_ids.size() != DB.M) throw std::runtime_error("cannot read the SNP IDs of " + o.input2);
         }
-        const Weighted<Genotypes> WB(DB, site_weights(snp_ids, DB.M));
+        std::vector<double> w = site_weights(snp_ids, DB.M);
+        if (!hap_a) no_regions();  // (clusters + a .bed are the hapla model, with its per-window weights)
+        drop_zero(DB, w);
+        const Weighted<Genotypes> WB(DB, std::move(w));
         JointData<std::decay_t<decltype(DA)>, Weighted<Genotypes>> J(DA, WB, o.input2_weight);
         analyse(J, o, t0);
       }
