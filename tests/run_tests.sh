@@ -282,6 +282,37 @@ run bgl_qin sim_d3.beagle.gz 3 --Qin=bgl_d3.3.Q --Pin=bgl_d3.3.P.gz --no-evaladm
 ok "beagle --Qin --Pin: same optimum (|dll| < 0.01)" "a < 0.01 && a > -0.01" \
   "$(awk -v a="$(ll_of bgl_qin.3.log)" -v b="$(ll_of bgl_d3.3.log)" 'BEGIN{print a-b}')"
 
+echo "== haplotype clusters (hapla .bca: 1000 Genomes chr20, 660 individuals, 150 windows, 3725 clusters, K = 3)"
+run hap hapc.bca 3 -s 1
+ok "hap: exit code 0" "a == 0" "$(cat hap.rc)"
+refcheck hap hap.3.log
+read -r kp kq < <(kkt_of hap.3.log)
+ok "hap: KKT P < 1e-3" "a < 1e-3" "$kp"; ok "hap: KKT Q < 1e-5" "a < 1e-5" "$kq"
+formats hap 3 660 3725
+ok "hap: ids file with 660 rows" "a == 660" "$(nrows hap.3.ids)"
+ok "hap: P columns sum to 1 within each window" "a == 0" "$(zcat hap.3.P.gz | awk -v W=hapc.win 'BEGIN{while ((getline l < W) > 0) if (l !~ /^#/) {split(l, f, "\t"); C[++nw] = f[6]}; w = 1; r = 0}
+  {for (k = 1; k <= NF; k++) s[k] += $k; if (++r == C[w]) {for (k = 1; k <= NF; k++) {if (s[k] < 0.9999 || s[k] > 1.0001) bad++; s[k] = 0}; r = 0; w++}}
+  END{print bad + 0}')"
+run hap_list hapc.filelist 3 -s 1
+ok "hap: two files in a .filelist give the same Q as one" "a == 0" "$(cmp -s hap.3.Q hap_list.3.Q; echo $?)"
+run hap_snp hapc.bca 3 -s 1 --keep=hapc.keep --snp=hapc_snp.gt.gz
+ok "hap --snp: exit code 0" "a == 0" "$(cat hap_snp.rc)"
+refcheck hap_snp hap_snp.3.log
+ok "hap --snp: 600 SNPs inside windows, 70 dropped" "a == 1" "$(grep -c '600 inside cluster windows .*, 70 outside' hap_snp.3.log)"
+read -r kp kq < <(kkt_of hap_snp.3.log)
+ok "hap --snp: KKT P < 1e-3" "a < 1e-3" "$kp"; ok "hap --snp: KKT Q < 1e-5" "a < 1e-5" "$kq"
+formats hap_snp 3 400 3725
+ok "hap --snp: SNP P with 2 rows per SNP" "a == 1200" "$(nrows hap_snp.3.snp.P.gz)"
+ok "hap --keep: ids are the kept individuals" "a == 0" "$(cmp -s hap_snp.3.ids hapc.keep; echo $?)"
+run hap_score hapc.bca 3 --keep=hapc.keep --snp=hapc_snp.gt.gz --Qin=hap_snp.3.Q --Pin=hap_snp.3.P.gz,hap_snp.3.snp.P.gz \
+  --prime=0 --max-iter=0
+ok "hap --Qin --Pin --max-iter=0: log L of the written fit (6 decimals) within 0.05" "a > b - 0.05 && a < b + 0.05" \
+  "$(ll_of hap_score.3.log)" "$(ll_of hap_snp.3.log)"
+run hap_qin hapc.bca 3 --keep=hapc.keep --snp=hapc_snp.gt.gz --Qin=hap_snp.3.Q
+ok "hap --Qin: continuing the fit gives log L >= the fit's - 1e-3" "a >= b - 1e-3" "$(ll_of hap_qin.3.log)" "$(ll_of hap_snp.3.log)"
+run hap_e1 hapc.bca 3 --supervised; ok "hap: --supervised is rejected" "a != 0" "$(cat hap_e1.rc)"
+run hap_e2 sim.bed 3 --snp=hapc_snp.gt.gz; ok "--snp with PLINK input is rejected" "a != 0" "$(cat hap_e2.rc)"
+
 if [ $UPDATE = 1 ]; then cp "$NEW" "$EXP"; echo "reference results written to tests/expected.tsv"; fi
 T=$(awk -v a="$T0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.0f", b-a}')
 echo

@@ -69,6 +69,7 @@ class Fitter {
       for (int k = 0; k < K; k++) sum += (q[k] = 1 + 0.01 * unif(rng));
       for (int k = 0; k < K; k++) q[k] /= sum;
     }
+    if (!m_.pfix) m_.normalise_start(x.data());  // haplotype clusters: P columns to the simplex (no-op otherwise)
     m_.project(x.data());
   }
 
@@ -224,11 +225,13 @@ class Fitter {
           extrapolate(x1, V, c, xq);
           m_.project(xq.data());
           m_.restore_fixed(xq.data(), x1.data());
-          const double llq = half_P(xq, y);
+          // a model whose P step costs much more than log L (haplotype clusters: an active-set QP per window)
+          // scores the candidate by log L and takes the P step only for an accepted one
+          const double llq = Model::CHEAP_LOGLIK ? m_.loglik(xq.data()) + off_ : half_P(xq, y);
           if ((accepted = llq > ll1)) {
             x.swap(xq);
-            x1.swap(y);
-            ll = llq;
+            if (Model::CHEAP_LOGLIK) ll = half_P(x, x1);
+            else x1.swap(y), ll = llq;
             if (d > 0) r.damped++;
           }
         }

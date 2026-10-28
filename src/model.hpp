@@ -31,6 +31,12 @@ struct Model {
   std::vector<double> Tbuf;              // per-thread EM accumulators for Q
   std::vector<char> qfix;                // qfix[i]: row i of Q is held fixed (supervised mode)
   bool pfix = false;                     // P is held fixed (projection mode)
+  // Extra per-individual terms from another part of a composite model (the cluster windows of the haplotype-cluster
+  // model, hapclust.hpp, whose SNPs this Model fits): added to the Q step's Hessians (N x KP, packed) and gradients
+  // (N x K) before the QPs, and to the EM step's Q sums (N x K, without the factor q_ik). Null: none.
+  const double* q_extra_H = nullptr;
+  const double* q_extra_G = nullptr;
+  const double* em_extra_T = nullptr;
   // Newton Hessians from single-precision matrix products (w and Z/Y in float, accumulated in double).
   // The gradient, the per-entry pass and the QPs stay in double, so the fixed points do not change; the
   // Fitter switches it on for the quasi-Newton phase only.
@@ -59,6 +65,8 @@ struct Model {
   void set_bound(double b) { PMIN = QMIN = b, PMAX = 1 - b; }
   size_t size() const { return nP + nQ; }
   bool fixed(int i) const { return qfix[i] != 0; }
+  void normalise_start(double*) const {}  // (HapModel normalises its random P columns here)
+  static constexpr bool CHEAP_LOGLIK = false;  // Fitter: score QN candidates with the P step (it gives log L)
 
   // Makes x feasible: P clipped to [PMIN, PMAX], rows of Q projected onto the simplex.
   void project(double* x) const {
@@ -221,6 +229,7 @@ struct Model {
       for (int k = 0; k < K; k++) {
         double s = 0;
         for (int t = 0; t < nt; t++) s += Tbuf[(size_t)t * nQ + (size_t)i * K + k];
+        if (em_extra_T) s += em_extra_T[(size_t)i * K + k];
         tot += (qo[k] = q[k] * s);
       }
       if (tot > 0)
@@ -572,6 +581,10 @@ struct Model {
         for (int sp = 0; sp < nsp; sp++) {
           for (int t = 0; t < kp; t++) hp[t] += HpAll[((size_t)sp * N + i) * kp + t];
           for (int k = 0; k < K; k++) g[k] += GAll[((size_t)sp * N + i) * K + k];
+        }
+        if (q_extra_H) {
+          for (int t = 0; t < kp; t++) hp[t] += q_extra_H[(size_t)i * kp + t];
+          for (int k = 0; k < K; k++) g[k] += q_extra_G[(size_t)i * K + k];
         }
         unpack_sym(hp.data(), H.data());
         for (int k = 0; k < K; k++) lo[k] = QMIN - q[k], hi[k] = 1 - q[k];
