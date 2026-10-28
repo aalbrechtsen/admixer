@@ -335,7 +335,7 @@ ok "joint .bed + beagle: KKT Q < 1e-5" "a < 1e-5" "$(awk '/^Optimality/ {print $
 ok "joint .bed + beagle: P of both inputs written" "a == 1 && b == 1" "$(ls joint_bgl.3.P.gz | wc -l)" "$(ls joint_bgl.3.input2.P.gz | wc -l)"
 run joint_s sim_d3.beagle.gz 3 -s 1 --input2=sim.bed --input2-weight=0.5 --search=3 --conv 2 -m 2
 ok "joint beagle + .bed --conv --search: exit code 0, a mix row" "a == 0 && b == 1" "$(cat joint_s.rc)" "$(grep -c '^mix' joint_s.3.conv)"
-# --input2-weight=FILE: a weight per site of the second input (one per line, or 'ID weight')
+# --input2-weight=FILE: a weight per site of the second input (one per line, in the input's order)
 awk '{print 2}' sim.bim > w_two.txt
 awk '{print $2, 2}' sim.bim > w_two_id.txt
 run joint_wf sim.bed 3 -s 1 --input2=sim.bed --input2-weight=w_two.txt
@@ -343,10 +343,10 @@ ok "joint: a weight file of 2s = --input2-weight=2 (log L)" "a == b" "$(ll_of jo
 read -r qmax qms qrmse < <("$ROOT/tests/qdist" joint_wf.3.Q joint_same.3.Q 3)
 ok "joint: a weight file of 2s = --input2-weight=2 (Q, max |dQ| < 1e-6)" "a < 1e-6" "$qmax"
 run joint_wid sim.bed 3 -s 1 --input2=sim.bed --input2-weight=w_two_id.txt
-ok "joint: 'ID weight' lines give the same log L" "a == b" "$(ll_of joint_wid.3.log)" "$(ll_of joint_same.3.log)"
+ok "joint: 'ID weight' lines are rejected (weights are by line only)" "a != 0" "$(cat joint_wid.rc)"
 awk '{print 1}' sim.bim | head -2000 > w_bgl.txt
-run joint_wbgl sim.bed 3 --input2=sim_d3.beagle.gz --input2-weight=w_bgl.txt
-ok "joint: positional weights for a filtered beagle file are rejected" "a != 0" "$(cat joint_wbgl.rc)"
+run joint_wbgl sim.bed 3 -s 1 --input2=sim_d3.beagle.gz --input2-weight=w_bgl.txt
+ok "joint: weights by line for a filtered beagle file (1s) = no file (log L)" "a == b" "$(ll_of joint_wbgl.3.log)" "$(ll_of joint_bgl.3.log)"
 head -3 w_two.txt > w_short.txt
 run joint_wshort sim.bed 3 --input2=sim.bed --input2-weight=w_short.txt
 ok "joint: a weight file with the wrong count is rejected" "a != 0" "$(cat joint_wshort.rc)"

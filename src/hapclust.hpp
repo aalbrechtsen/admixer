@@ -131,22 +131,13 @@ struct SnpCounts {
 };
 
 // Per-site weights of a second input (--input2-weight=FILE): one weight per line, in the order of the input's
-// sites (all of them, before any filter), or 'ID weight' per line (.bim SNP ID, beagle marker name, chrom:pos for
-// .gt.gz SNPs). Empty: none.
+// sites (all of them, before any filter). Empty: none.
 struct SiteWeights {
   std::string file;
-  bool by_id = false;
-  std::vector<double> w;              // positional
-  std::map<std::string, double> map;  // by ID
-  bool empty() const { return w.empty() && map.empty(); }
-  size_t count() const { return by_id ? map.size() : w.size(); }
-  // the weight of the site on line `line` of its input, with ID id
-  double get(size_t line, const std::string& id) const {
-    if (by_id) {
-      auto it = map.find(id);
-      if (it == map.end()) throw std::runtime_error(file + " has no weight for site " + id);
-      return it->second;
-    }
+  std::vector<double> w;
+  bool empty() const { return w.empty(); }
+  // the weight of the site on line `line` of its input
+  double get(size_t line) const {
     if (line >= w.size()) throw std::runtime_error(file + " has fewer weights than the input has sites");
     return w[line];
   }
@@ -156,22 +147,17 @@ inline SiteWeights read_site_weights(const std::string& fn) {
   sw.file = fn;
   std::ifstream f(fn);
   if (!f) throw std::runtime_error("cannot open " + fn);
-  int cols = 0;
   for (std::string line; std::getline(f, line);) {
     std::istringstream is(line);
     std::vector<std::string> t;
     for (std::string v; is >> v;) t.push_back(v);
     if (t.empty() || t[0][0] == '#') continue;
-    if (t.size() > 2 || (cols && (int)t.size() != cols))
-      throw std::runtime_error(fn + ": every line must be 'weight' or 'ID weight': " + line);
-    cols = t.size();
+    if (t.size() != 1) throw std::runtime_error(fn + ": every line must be one weight: " + line);
     char* e;
-    const double v = std::strtod(t.back().c_str(), &e);
+    const double v = std::strtod(t[0].c_str(), &e);
     if (*e || !(v >= 0) || !std::isfinite(v)) throw std::runtime_error(fn + ": bad weight: " + line);
-    if (cols == 1) sw.w.push_back(v);
-    else if (!sw.map.emplace(t[0], v).second) throw std::runtime_error(fn + " lists " + t[0] + " twice");
+    sw.w.push_back(v);
   }
-  sw.by_id = cols == 2;
   if (sw.empty()) throw std::runtime_error(fn + " has no weights");
   return sw;
 }
@@ -356,7 +342,7 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
           continue;
         }
         parent.push_back(w);
-        if (!sw.empty()) fw.push_back(sw.get(nlines - 1, id));
+        if (!sw.empty()) fw.push_back(sw.get(nlines - 1));
         const size_t g0 = D.S.G.size();
         D.S.G.resize(g0 + (size_t)D.N);
         for (int i = 0; i < D.N; i++) {
@@ -406,7 +392,7 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
           continue;
         }
         parent.push_back(w);
-        if (!sw.empty()) fw.push_back(sw.get(nlines - 1, chr + ":" + std::to_string(pos)));
+        if (!sw.empty()) fw.push_back(sw.get(nlines - 1));
         for (int s = 0; s < S; s++) {
           if (*e != '\t') throw std::runtime_error(snpfile + ": too few genotypes on line " + std::to_string(lineno));
           const char* g = e + 1;
@@ -432,7 +418,7 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
     if (parent.empty()) throw std::runtime_error(snpfile + ": no SNP lies inside a cluster window");
     std::vector<int> cnt(D.Wc, 0);
     for (int w : parent) cnt[w]++;
-    if (!sw.empty() && !sw.by_id && sw.w.size() != nlines)
+    if (!sw.empty() && sw.w.size() != nlines)
       throw std::runtime_error(sw.file + " has " + std::to_string(sw.w.size()) + " weights, " + snpfile + " " +
                                std::to_string(nlines) + " SNPs");
     // weights from a file are used as given; otherwise hapla's W / (SNPs in the window)

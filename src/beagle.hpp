@@ -36,6 +36,7 @@ struct GLData {
   std::vector<uint8_t> keep;     // j*N + i: 1 = in the model, 0 = missing
   std::vector<int> nobs;         // entries in the model per individual
   std::vector<std::string> ids;  // marker names
+  std::vector<int> line;         // the site's number in the input (0-based, before the filters)
   double ll_const = 0;           // sum of log(mean GL) over the missing entries
   bool exact_hess = true;
   const float* row(int j) const { return gl.data() + (size_t)j * N * 3; }
@@ -336,6 +337,7 @@ inline GLData read_beagle(const std::string& fn, const GLFilter& fs, int* sites_
       std::copy(kp.begin() + (size_t)j * N, kp.begin() + (size_t)(j + 1) * N, kp.begin() + (size_t)D.M * N);
     }
     D.ids.push_back(std::move(ids[j]));
+    D.line.push_back(j);
     D.ll_const += lcs[j];
     D.M++;
   }

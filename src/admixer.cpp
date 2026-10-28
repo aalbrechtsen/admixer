@@ -119,8 +119,7 @@ static void usage(int code) {
       "                      in a window with 15 sites of the second input weighs 1/15 (beagle sites are placed by\n"
       "                      their marker names, chr_pos; sites outside every window are left out); without clusters\n"
       "                      every site weighs 1. W: the auto weights times W. FILE: a weight per site, as given: one\n"
-      "                      per line in the input's order (all its sites, before filters), or 'ID weight' lines\n"
-      "                      (.bim SNP ID, beagle marker, chrom:pos for .gt.gz)\n"
+      "                      per line, in the input's order (all its sites, before the beagle filters)\n"
       "haplotype cluster (hapla) input, the model of hapla admix:\n"
       "  --keep=FILE         use only the individuals listed in FILE (one ID per line, as in the .ids files)\n"
       "  --snp=FILE          add phased SNPs as in hapla admix --bcf (rdc143/hapla): each SNP inside a cluster window\n"
@@ -842,22 +841,18 @@ int main(int argc, char** argv) {
     // the second input: a PLINK .bed (individuals reordered to the main input's IDs, if it has IDs) or a beagle
     // file (same individuals, same order)
     const SiteWeights sw = o.input2_wfile.empty() ? SiteWeights() : read_site_weights(o.input2_wfile);
-    // the weights of the second input's sites (ids: of the sites in the model; positional weights count all nin
-    // sites of the input and need the model to keep them all), and a log line on them
-    auto site_weights = [&](const std::vector<std::string>& ids, int nin) {
+    // the weights of the second input's sites from the file (one per site of the input, all nin of them; lines:
+    // the input line of each site in the model), and a log line on them
+    auto site_weights = [&](const std::vector<int>& lines, int nin) {
       std::vector<double> w;
       if (sw.empty()) return w;
-      if (!sw.by_id && (int)sw.w.size() != nin)
+      if ((int)sw.w.size() != nin)
         throw std::runtime_error(sw.file + " has " + std::to_string(sw.w.size()) + " weights, " + o.input2 + " " +
                                  std::to_string(nin) + " sites");
-      if (!sw.by_id && (int)ids.size() != nin)
-        throw std::runtime_error(o.input2 + ": the filters removed sites, so " + sw.file + " must give 'marker weight' "
-                                 "lines");
-      for (size_t j = 0; j < ids.size(); j++) w.push_back(sw.get(j, ids[j]));
+      for (int j : lines) w.push_back(sw.get(j));
       double mn = INFINITY, mx = 0, sum = 0;
       for (double v : w) mn = std::min(mn, v), mx = std::max(mx, v), sum += v;
-      say("Input 2 weights from %s (%s): min %g, mean %g, max %g\n", sw.file.c_str(), sw.by_id ? "by site ID" : "by line",
-          mn, sum / w.size(), mx);
+      say("Input 2 weights from %s: min %g, mean %g, max %g\n", sw.file.c_str(), mn, sum / w.size(), mx);
       return w;
     };
     // auto weights of beagle sites with haplotype clusters as the main input: the sites' positions from their marker
@@ -918,7 +913,7 @@ int main(int argc, char** argv) {
         if (DB.N != DA.N)
           throw std::runtime_error("--input2 " + o.input2 + " has " + std::to_string(DB.N) + " individuals, the main "
                                    "input " + std::to_string(DA.N));
-        std::vector<double> w = site_weights(DB.ids, sites_in);
+        std::vector<double> w = site_weights(DB.line, sites_in);
         if constexpr (hap_a) {
           if (sw.empty()) w = auto_weights(DA, DB.ids);
         } else {
@@ -942,17 +937,9 @@ int main(int argc, char** argv) {
           say("Input 2: genotypes (PLINK) %s: %d SNPs; individuals taken in the main input's order (the beagle file has "
               "no IDs)\n", o.input2.c_str(), DB.M);
         }
-        std::vector<std::string> snp_ids;  // .bim column 2
-        if (!sw.empty()) {
-          std::ifstream f(strip_extension(o.input2) + ".bim");
-          for (std::string line; std::getline(f, line);) {
-            std::istringstream is(line);
-            std::string chr, id;
-            if (is >> chr >> id) snp_ids.push_back(id);
-          }
-          if ((int)snp_ids.size() != DB.M) throw std::runtime_error("cannot read the SNP IDs of " + o.input2);
-        }
-        std::vector<double> w = site_weights(snp_ids, DB.M);
+        std::vector<int> lines(DB.M);
+        std::iota(lines.begin(), lines.end(), 0);
+        std::vector<double> w = site_weights(lines, DB.M);
         if (!hap_a) no_regions();  // (clusters + a .bed are the hapla model, with its per-window weights)
         drop_zero(DB, w);
         const Weighted<Genotypes> WB(DB, std::move(w));
@@ -968,8 +955,8 @@ int main(int argc, char** argv) {
         say("SNPs from %s: %d inside cluster windows (weighted %g/#SNPs of their window), %ld outside (dropped)\n",
             o.snp.c_str(), D.M - D.Wc, o.input2_weight, D.snps_out);
       else if (!o.snp.empty())
-        say("SNPs from %s: %d inside cluster windows (weights from %s, %s), %ld outside (dropped)\n", o.snp.c_str(),
-            D.M - D.Wc, sw.file.c_str(), sw.by_id ? "by chrom:pos or SNP ID" : "by line", D.snps_out);
+        say("SNPs from %s: %d inside cluster windows (weights from %s), %ld outside (dropped)\n", o.snp.c_str(),
+            D.M - D.Wc, sw.file.c_str(), D.snps_out);
       size_t nmis = 0;
       for (uint8_t z : D.Z) nmis += z == 255;
       say("Missing labels: %zu of %zu (%.2f%%)\n", nmis, D.Z.size(), 100.0 * nmis / D.Z.size());

@@ -248,11 +248,10 @@ admixer array.bed 6 --input2=lowdepth.beagle.gz --input2-weight=0.5
   much as its clusters; without clusters, every site weighs 0.5).
 * a file: a weight per site, used as given (no division by the sites per window).
 
-`--input2-weight=FILE` gives each site of the second input its own weight (e.g. from LD): either
-one weight per line, in the order of the input's sites (every site of the file, before the beagle filters), or
-lines `ID weight` (the SNP ID of the `.bim`, the beagle marker name, or `chrom:pos` for a `.gt.gz`). A beagle file
-whose filters removed sites needs the `ID weight` form. With haplotype clusters + SNPs the file's weights are used
-as given, in place of hapla's 1/(SNPs in the window). The log reports the weights' minimum, mean and maximum.
+`--input2-weight=FILE` gives each site of the second input its own weight (e.g. from LD): one weight per line, in
+the order of the input's sites (the lines of the `.bim`, the `.gt.gz` or the beagle file; every site of the file,
+also those the beagle filters remove). SNP names are not used. With haplotype clusters + SNPs the file's weights
+are used as given, in place of hapla's 1/(SNPs in the window). The log reports the weights' minimum, mean and maximum.
 
 ### Parental and paired ancestry
 

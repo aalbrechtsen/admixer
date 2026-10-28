@@ -155,8 +155,8 @@ clusters + SNPs the file's weights replace the SNP weights of the hapla model.
 places 600 sites in 150 windows and leaves the 70 outside out; started from the clusters + `.bed` fit, it stays
 there (max |dQ| 1e-4), with log L = that fit's + Σ_j w_j (hets_j) log 2 = 11,768.08 (the binomial factor of the
 GLs) to 0.01. From seed 1 the two models stop 0.011 apart in Q on a flat ridge (log L equal to 0.005 after the
-constant). A weight file of 2s gives the same log L and Q as `--input2-weight=2`, also in
-the `ID weight` form; hapla's weights written as a file reproduce the default clusters + SNP fit. The same `.bed`
+constant). A weight file of 2s gives the same log L and Q as `--input2-weight=2`, and a file of 1s for a beagle file whose
+filters removed sites (weights by input line) the same as no file; hapla's weights written as a file reproduce the default clusters + SNP fit. The same `.bed`
 as both inputs with W = 2: log L = 3 × that of the single run and
 the same Q (max |dQ| 8e-6). Clusters with the SNPs as `--input2=.bed`: the same Q and log L as `--snp=.gt.gz`.
 `.bed` + beagle, beagle + `.bed` (W = 0.5) and clusters + beagle converge (KKT Q < 1e-6), also with `--search`
