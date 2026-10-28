@@ -114,7 +114,10 @@ static void usage(int code) {
       "                      in hapla admix --bcf (--snp), times W. Individuals are matched by ID where both inputs\n"
       "                      have IDs (.fam IID, .ids); a beagle file must list the same individuals in the same\n"
       "                      order. No warm-up, --supervised, -P, --svd, --Pin, --from, evalAdmix or parental output\n"
-      "  --input2-weight=W   the weight W of the second input (default 1)\n"
+      "  --input2-weight=W   the weight W of the second input (default 1), or FILE: a weight per site of the second\n"
+      "                      input, one per line in the input's order (all its sites, before filters), or 'ID weight'\n"
+      "                      lines (.bim SNP ID, beagle marker, chrom:pos for .gt.gz); with clusters + SNPs the\n"
+      "                      file's weights replace hapla's 1/(SNPs in the window)\n"
       "haplotype cluster (hapla) input, the model of hapla admix:\n"
       "  --keep=FILE         use only the individuals listed in FILE (one ID per line, as in the .ids files)\n"
       "  --snp=FILE          add phased SNPs as in hapla admix --bcf (rdc143/hapla): each SNP inside a cluster window\n"
@@ -164,6 +167,7 @@ struct Options {
   std::string keep, snp;  // haplotype clusters: --keep, --snp
   std::string input2;     // --input2: a second input for the same individuals (joint model, shared Q)
   double input2_weight = 1;
+  std::string input2_wfile;  // --input2-weight=FILE: a weight per site of the second input
   SearchSettings ss;
   bool search = false;  // --search
   int svd = 0;          // --svd: SVD/ALS start (the first run of --conv)
@@ -674,8 +678,13 @@ int main(int argc, char** argv) {
     else if (s == "--search-order=random") o.ss.order_split = false;
     else if (s == "--search") o.search = true;
     else if (s.rfind("--search=", 0) == 0) o.search = true, o.ss.budget = std::atof(s.substr(9).c_str());
-    else if (s.rfind("--input2-weight", 0) == 0)
-      o.input2_weight = std::atof(opt_value(argc, argv, a, "--input2-weight").c_str());
+    else if (s.rfind("--input2-weight", 0) == 0) {  // a number, or a file of per-site weights
+      const std::string v = opt_value(argc, argv, a, "--input2-weight");
+      char* e;
+      const double w = std::strtod(v.c_str(), &e);
+      if (!v.empty() && !*e) o.input2_weight = w;
+      else o.input2_wfile = v;
+    }
     else if (s.rfind("--input2", 0) == 0) o.input2 = opt_value(argc, argv, a, "--input2");
     else if (s.rfind("--keep", 0) == 0) o.keep = opt_value(argc, argv, a, "--keep");
     else if (s.rfind("--snp", 0) == 0) o.snp = opt_value(argc, argv, a, "--snp");
@@ -747,7 +756,7 @@ int main(int argc, char** argv) {
                            "--snp and --minibatch are not supported for a joint model\n");
       return 1;
     }
-  } else if (o.input2_weight != 1 && !(hap && !o.snp.empty())) {
+  } else if ((o.input2_weight != 1 || !o.input2_wfile.empty()) && !(hap && !o.snp.empty())) {
     std::fprintf(stderr, "--input2-weight needs --input2\n");
     return 1;
   }
@@ -825,6 +834,25 @@ int main(int argc, char** argv) {
     const double t0 = omp_get_wtime();
     // the second input: a PLINK .bed (individuals reordered to the main input's IDs, if it has IDs) or a beagle
     // file (same individuals, same order)
+    const SiteWeights sw = o.input2_wfile.empty() ? SiteWeights() : read_site_weights(o.input2_wfile);
+    // the weights of the second input's sites (ids: of the sites in the model; positional weights count all nin
+    // sites of the input and need the model to keep them all), and a log line on them
+    auto site_weights = [&](const std::vector<std::string>& ids, int nin) {
+      std::vector<double> w;
+      if (sw.empty()) return w;
+      if (!sw.by_id && (int)sw.w.size() != nin)
+        throw std::runtime_error(sw.file + " has " + std::to_string(sw.w.size()) + " weights, " + o.input2 + " " +
+                                 std::to_string(nin) + " sites");
+      if (!sw.by_id && (int)ids.size() != nin)
+        throw std::runtime_error(o.input2 + ": the filters removed sites, so " + sw.file + " must give 'marker weight' "
+                                 "lines");
+      for (size_t j = 0; j < ids.size(); j++) w.push_back(sw.get(j, ids[j]));
+      double mn = INFINITY, mx = 0, sum = 0;
+      for (double v : w) mn = std::min(mn, v), mx = std::max(mx, v), sum += v;
+      say("Input 2 weights from %s (%s): min %g, mean %g, max %g\n", sw.file.c_str(), sw.by_id ? "by site ID" : "by line",
+          mn, sum / w.size(), mx);
+      return w;
+    };
     auto with_input2 = [&](auto& DA, const std::vector<std::string>* ids_a) {
       if (is_beagle(o.input2)) {
         int sites_in = 0;
@@ -836,7 +864,8 @@ int main(int argc, char** argv) {
         if (DB.N != DA.N)
           throw std::runtime_error("--input2 " + o.input2 + " has " + std::to_string(DB.N) + " individuals, the main "
                                    "input " + std::to_string(DA.N));
-        JointData<std::decay_t<decltype(DA)>, GLData> J(DA, DB, o.input2_weight);
+        const Weighted<GLData> WB(DB, site_weights(DB.ids, sites_in));
+        JointData<std::decay_t<decltype(DA)>, Weighted<GLData>> J(DA, WB, o.input2_weight);
         analyse(J, o, t0);
       } else {
         Genotypes DB = read_genotypes(o.input2);
@@ -852,17 +881,31 @@ int main(int argc, char** argv) {
           say("Input 2: genotypes (PLINK) %s: %d SNPs; individuals taken in the main input's order (the beagle file has "
               "no IDs)\n", o.input2.c_str(), DB.M);
         }
-        JointData<std::decay_t<decltype(DA)>, Genotypes> J(DA, DB, o.input2_weight);
+        std::vector<std::string> snp_ids;  // .bim column 2
+        if (!sw.empty()) {
+          std::ifstream f(strip_extension(o.input2) + ".bim");
+          for (std::string line; std::getline(f, line);) {
+            std::istringstream is(line);
+            std::string chr, id;
+            if (is >> chr >> id) snp_ids.push_back(id);
+          }
+          if ((int)snp_ids.size() != DB.M) throw std::runtime_error("cannot read the SNP IDs of " + o.input2);
+        }
+        const Weighted<Genotypes> WB(DB, site_weights(snp_ids, DB.M));
+        JointData<std::decay_t<decltype(DA)>, Weighted<Genotypes>> J(DA, WB, o.input2_weight);
         analyse(J, o, t0);
       }
     };
     if (hap) {
-      HapData D = read_hapclusters(o.input, o.keep, o.snp, o.snp.empty() ? 1 : o.input2_weight);
+      HapData D = read_hapclusters(o.input, o.keep, o.snp, o.snp.empty() ? 1 : o.input2_weight, o.snp.empty() ? SiteWeights() : sw);
       say("Input: haplotype clusters (hapla) for %d individuals%s from %d file(s): %d windows, %d clusters\n", D.N,
           o.keep.empty() ? "" : (" (--keep " + o.keep + ")").c_str(), D.nfiles, D.Wc, D.Jc);
-      if (!o.snp.empty())
+      if (!o.snp.empty() && sw.empty())
         say("SNPs from %s: %d inside cluster windows (weighted %g/#SNPs of their window), %ld outside (dropped)\n",
             o.snp.c_str(), D.M - D.Wc, o.input2_weight, D.snps_out);
+      else if (!o.snp.empty())
+        say("SNPs from %s: %d inside cluster windows (weights from %s, %s), %ld outside (dropped)\n", o.snp.c_str(),
+            D.M - D.Wc, sw.file.c_str(), sw.by_id ? "by chrom:pos or SNP ID" : "by line", D.snps_out);
       size_t nmis = 0;
       for (uint8_t z : D.Z) nmis += z == 255;
       say("Missing labels: %zu of %zu (%.2f%%)\n", nmis, D.Z.size(), 100.0 * nmis / D.Z.size());

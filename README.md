@@ -112,7 +112,7 @@ extension (`data`) as prefix:
 | `--Qin=FILE` | start from this Q (e.g. `NAME.K.Q` of an earlier run) instead of a random start; P is fitted to it |
 | `--Pin=FILE` | with `--Qin`: start from this P as well (`NAME.K.P.gz` or `.P`; for beagle input, the sites kept by the same filters) |
 | `--input2=FILE` | a second input for the same individuals (`.bed` or beagle; with haplotype clusters also `.gt.gz`), fitted jointly with one Q; see below |
-| `--input2-weight=W` | the weight of the second input's log-likelihood (default 1) |
+| `--input2-weight=W` | the weight of the second input's log-likelihood (default 1), or a file with a weight per site of the second input (see below) |
 | `--no-evaladmix` | do not compute the evalAdmix correlation of residuals |
 | `--evaladmix` | compute it even for more than 20,000 individuals |
 | `--parental` | also estimate the parents' admixture proportions (`data.K.parental`) |
@@ -235,6 +235,12 @@ both inputs unless you mean to count them twice.
 ```
 admixer array.bed 6 --input2=lowdepth.beagle.gz --input2-weight=0.5
 ```
+
+`--input2-weight=FILE` gives each site of the second input its own weight (e.g. from LD), in place of W: either
+one weight per line, in the order of the input's sites (every site of the file, before the beagle filters), or
+lines `ID weight` (the SNP ID of the `.bim`, the beagle marker name, or `chrom:pos` for a `.gt.gz`). A beagle file
+whose filters removed sites needs the `ID weight` form. With haplotype clusters + SNPs the file's weights are used
+as given, in place of hapla's 1/(SNPs in the window). The log reports the weights' minimum, mean and maximum.
 
 ### Parental and paired ancestry
 

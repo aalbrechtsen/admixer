@@ -136,7 +136,15 @@ one data set's SNPs). Optimality: P, the larger of the two models' checks; Q, th
 one joint Newton/QP step. Haplotype clusters with SNPs (`.bed` or `.gt.gz`) are not this joint model but the
 hapla model with per-window SNP weights (above), the SNP weights times W.
 
-**Checks** (tests/run_tests.sh). The same `.bed` as both inputs with W = 2: log L = 3 × that of the single run and
+**Weights per site** (`--input2-weight=FILE`; `Weighted<Data>` in joint.hpp). The second input's data are
+wrapped: its per-entry kernels are called row by row, and each site's log-likelihood, EM ratios and Newton
+quantities (d, w) are multiplied by its weight, so the P steps are unchanged and the Q step, the EM step and
+log L are weighted. Without a file the tiles are forwarded unchanged (the same results as before). For haplotype
+clusters + SNPs the file's weights replace the SNP weights of the hapla model.
+
+**Checks** (tests/run_tests.sh). A weight file of 2s gives the same log L and Q as `--input2-weight=2`, also in
+the `ID weight` form; hapla's weights written as a file reproduce the default clusters + SNP fit. The same `.bed`
+as both inputs with W = 2: log L = 3 × that of the single run and
 the same Q (max |dQ| 8e-6). Clusters with the SNPs as `--input2=.bed`: the same Q and log L as `--snp=.gt.gz`.
 `.bed` + beagle, beagle + `.bed` (W = 0.5) and clusters + beagle converge (KKT Q < 1e-6), also with `--search`
 and `--conv --search`.

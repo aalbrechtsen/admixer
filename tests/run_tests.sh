@@ -335,6 +335,30 @@ ok "joint .bed + beagle: KKT Q < 1e-5" "a < 1e-5" "$(awk '/^Optimality/ {print $
 ok "joint .bed + beagle: P of both inputs written" "a == 1 && b == 1" "$(ls joint_bgl.3.P.gz | wc -l)" "$(ls joint_bgl.3.input2.P.gz | wc -l)"
 run joint_s sim_d3.beagle.gz 3 -s 1 --input2=sim.bed --input2-weight=0.5 --search=3 --conv 2 -m 2
 ok "joint beagle + .bed --conv --search: exit code 0, a mix row" "a == 0 && b == 1" "$(cat joint_s.rc)" "$(grep -c '^mix' joint_s.3.conv)"
+# --input2-weight=FILE: a weight per site of the second input (one per line, or 'ID weight')
+awk '{print 2}' sim.bim > w_two.txt
+awk '{print $2, 2}' sim.bim > w_two_id.txt
+run joint_wf sim.bed 3 -s 1 --input2=sim.bed --input2-weight=w_two.txt
+ok "joint: a weight file of 2s = --input2-weight=2 (log L)" "a == b" "$(ll_of joint_wf.3.log)" "$(ll_of joint_same.3.log)"
+read -r qmax qms qrmse < <("$ROOT/tests/qdist" joint_wf.3.Q joint_same.3.Q 3)
+ok "joint: a weight file of 2s = --input2-weight=2 (Q, max |dQ| < 1e-6)" "a < 1e-6" "$qmax"
+run joint_wid sim.bed 3 -s 1 --input2=sim.bed --input2-weight=w_two_id.txt
+ok "joint: 'ID weight' lines give the same log L" "a == b" "$(ll_of joint_wid.3.log)" "$(ll_of joint_same.3.log)"
+awk '{print 1}' sim.bim | head -2000 > w_bgl.txt
+run joint_wbgl sim.bed 3 --input2=sim_d3.beagle.gz --input2-weight=w_bgl.txt
+ok "joint: positional weights for a filtered beagle file are rejected" "a != 0" "$(cat joint_wbgl.rc)"
+head -3 w_two.txt > w_short.txt
+run joint_wshort sim.bed 3 --input2=sim.bed --input2-weight=w_short.txt
+ok "joint: a weight file with the wrong count is rejected" "a != 0" "$(cat joint_wshort.rc)"
+# hapla's weights given as a file (1 / SNPs in the window; 0 outside every window) reproduce the default
+awk 'NR == FNR { if ($1 !~ /^#/) { sub(/^chr/, "", $1); nw++; c[nw] = $1; b[nw] = $2; e[nw] = $3 } next }
+     { ch = $1; sub(/^chr/, "", ch); w = 0
+       for (k = 1; k <= nw; k++) if (c[k] == ch && b[k] <= $4) w = k
+       par[FNR] = (w && $4 <= e[w]) ? w : 0; if (par[FNR]) n[par[FNR]]++ }
+     END { for (j = 1; j <= FNR; j++) print par[j] ? 1 / n[par[j]] : 0 }' hapc.win hapc_snp.bim > w_hapla.txt
+run hap_wf hapc.bca 3 -s 1 --keep=hapc.keep --input2=hapc_snp.bed --input2-weight=w_hapla.txt
+ok "hap --input2-weight=FILE with hapla's weights = the default (log L)" "a < 1e-3 && a > -1e-3" \
+  "$(awk -v a="$(ll_of hap_wf.3.log)" -v b="$(ll_of hap_in2.3.log)" 'BEGIN{print a - b}')"
 run joint_e1 sim.bed 3 --input2=hapc.bca; ok "--input2 with haplotype clusters second is rejected" "a != 0" "$(cat joint_e1.rc)"
 run joint_e2 sim.bed 3 --input2=sim.bed --supervised; ok "--input2 --supervised is rejected" "a != 0" "$(cat joint_e2.rc)"
 run hap_e1 hapc.bca 3 --supervised; ok "hap: --supervised is rejected" "a != 0" "$(cat hap_e1.rc)"
