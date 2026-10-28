@@ -77,6 +77,54 @@ L_ij = GL0 (1 − h)² + GL1 · 2h(1 − h) + GL2 · h² (Skotte, Korneliussen &
 * The log ends with a first-order optimality check: the largest step of the projected gradient
   (gradient / N for P, gradient / M for Q), which is 0 at a local optimum.
 
+## Haplotype clusters (hapla)
+
+**Model** (`hapla admix`; src/hapclust.hpp). For window w with C_w clusters, haplotype a of individual i has
+cluster label z; log L = Σ_w wt_w Σ_i Σ_a log Σ_k Q_ik P_{w,z,k}. For every window and ancestry the column
+P_{w,·,k} lies on the simplex, with entries ≥ 1e-5 (hapla's bound; none for windows with C_w × 1e-5 ≥ 1); the rows
+of Q lie on the simplex, Q ≥ 1e-5. Missing labels (255) are left out. Cluster windows have weight 1; with `--snp`,
+each SNP inside a cluster window is a two-allele window of weight 1/(SNPs in that window), as `hapla admix --bcf`
+of rdc143/hapla (a SNP belongs to the last window that starts at or before it, if that window ends at or after it).
+
+**Algorithm.** 5 EM steps from the random start (P uniform in [0.05, 0.95], normalised within each window), then
+block relaxation with the quasi-Newton acceleration and stopping rule of the SNP models; no mini-batch warm-up (in
+the prototype admix_prog/hapc it led to worse optima) and no single-precision Hessians.
+* **P step:** one Newton/QP step for all C_w × K frequencies of a window. The Hessian is block diagonal in the
+  clusters (H_c = Σ q q'/h² over the haplotypes with label c), with K equality constraints (Σ_c d_ck = 0) and the
+  bounds. It is solved exactly by an active set: for given free sets, the multipliers solve the K × K system
+  S λ = r with S = Σ_c (H_c restricted to its free variables)^-1, so each active-set change costs one K × K
+  inversion for one cluster plus a K × K solve. The window's weight scales its gradient and Hessian alike, so the
+  step does not depend on it. The pass also returns log L (one log per 16 haplotypes).
+* **Q step:** one Newton/QP step per individual, with the weighted gradient and Hessian summed over all windows.
+* Hessians are accumulated from packed, precomputed outer products (q q' per individual for the P step, p p' per
+  cluster row for the Q step). Labels are stored twice (window major, and individual major for the Q step), with
+  the haplotypes of each window grouped by cluster: about 4 bytes per label in all.
+* **SNPs (`--snp`)** are fitted with the genotype model's kernels (model.hpp: tiled BLAS / small-K kernels): a
+  two-allele window is ADMIXTURE's model of the allele counts, wt_j (n1 log h + n0 log(1 − h)) with h = q·f_j,
+  f_j = P(allele 1) and n1, n0 the observed copies of the two alleles (a missing allele is left out). Every
+  per-entry quantity carries the weight wt_j, so the Newton and EM steps for f_j are unchanged and the Q step and
+  log L are weighted. The Q step adds the cluster windows' Hessians and gradients to the SNPs' before its QPs; the
+  EM step adds their posterior sums. SNPs are stored as one byte per individual (n1 + 4 n0) instead of two labels
+  and their grouping. On 724 individuals × (4,707 cluster windows + 72,030 SNPs), K = 4, 8 threads, this made a
+  P step 118 → 56 ms, a Q step 153 → 50 ms, log L 54 → 19 ms and an EM step 785 → 49 ms (about 2.2× per
+  iteration); results are the same to rounding (log L of a given solution identical).
+* **Optimality check:** P per window column, max |proj(p + g/(2N)) − p| with g the gradient of the window's own
+  (unweighted) log-likelihood; Q rows, max |proj(q + g/(2 Σ wt)) − q|.
+
+* **Quasi-Newton candidates** are scored by log L (one pass, about 1/20 of the cost of a P step) and the P step is
+  taken only for an accepted one (`CHEAP_LOGLIK` in fit.hpp); for SNP data the P step itself gives log L.
+
+**Validation** (data of admix_prog/hapc: 1000 Genomes chr20 clustered with `hapla cluster --size 16`; and a
+European subset, 785 individuals, with hapla clusters of 22 chromosomes and LD-pruned SNPs).
+* The log-likelihood of a given solution equals that of the prototype hapadmix (660 individuals, K = 5:
+  −20932750.6088) and, with SNPs (chr22, 785 individuals, 12,932 SNPs, K = 4), that of hapla's own code
+  (`admix_cy.likelihood` with its SNP weights): −2137705.152526 in all three programs.
+* From the same seed it reaches the same optimum as hapadmix on the 660 individuals (23 iterations, Q within the
+  6-decimal output). On chr22 with SNPs it continues hapla's solution (seed 42, reported −2137481.0) to
+  −2137276.79, KKT-stationary; hapla had stopped ~200 units short.
+* tests/run_tests.sh: a 150-window subset of the chr20 clusters (one file and the same split in two), with
+  `--keep` and 600 SNPs.
+
 ## Convergence test (`--conv`)
 
 Hard data sets can have several local optima, so one run may not find the best solution.

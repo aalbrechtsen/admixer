@@ -6,6 +6,8 @@ Fast maximum-likelihood estimation of ancestry proportions (Q) and ancestral all
   output; or
 * **genotype likelihoods** (beagle files, as written by ANGSD), under the NGSadmix model, for
   low-depth sequencing data.
+* **haplotype clusters** (from [hapla](https://github.com/Rosemeis/hapla) `cluster`), under the multinomial
+  model of `hapla admix`, optionally together with phased SNPs weighted as in `hapla admix --bcf`.
 
 Both use ADMIXTURE's optimisation algorithm: block relaxation with Newton steps and quasi-Newton
 acceleration, evaluated with BLAS matrix products. For genotype likelihoods, the Newton steps use the exact
@@ -176,6 +178,42 @@ numbers) biases Q of admixed individuals, and alternating patterns shared betwee
 clusters ([DETAILS.md](DETAILS.md#pseudohaploid-analysis---pseudohaploid)).
 
 Example: `admixer data.bed 4 -j8 --pseudohaploid`
+
+### Haplotype clusters (hapla)
+
+Input `PREFIX.bca` (with `PREFIX.win` and `PREFIX.ids` next to it, as written by `hapla cluster`, hapla 1.x), or a
+file ending in `.filelist` with one such prefix per line (e.g. one per chromosome, in order). The model is that of
+`hapla admix`: the cluster label of each haplotype in each window is drawn from the K ancestries' cluster
+frequencies, P and Q bounded at 1e-5, missing labels left out. The fit is admixer's block relaxation with
+quasi-Newton acceleration (a Newton/QP step for the cluster frequencies of each window, and for each row of Q).
+
+```
+admixer chr20.bca 5 -j 16                                   # one cluster set
+admixer all.filelist 4 --keep=EUR.keep --snp=snps.gt.gz     # chromosomes 1-22, a subset, plus SNPs
+admixer all.filelist 4 --Qin=hapla.K4.s42.Q                 # continue a solution (e.g. hapla's) to convergence
+```
+
+* `--keep=FILE`: only the individuals listed (one ID per line); they keep the order of the `.ids` files.
+* `--snp=FILE`: phased biallelic SNPs, as `hapla admix --bcf` of [rdc143/hapla](https://github.com/rdc143/hapla):
+  each SNP inside a cluster window is added as a two-allele window with weight 1/(number of SNPs in that
+  window), so that the SNPs of a window together count as much as its clusters; SNPs outside every window are
+  dropped. FILE is gzipped text with a header line `#CHROM POS id1 id2 ...` and one line per SNP
+  `chrom pos a|b a|b ...` (`.` = missing allele); from a BCF:
+  ```
+  (printf '#CHROM\tPOS'; bcftools query -l snps.bcf | awk '{printf "\t%s",$1}'; echo
+   bcftools query -f '%CHROM\t%POS[\t%GT]\n' snps.bcf) | gzip > snps.gt.gz
+  ```
+* `--Qin=FILE` starts from that Q, with P first fitted to it (hapla does not write the SNP frequencies);
+  `--Qin=Q --Pin=P` (with SNPs: `--Pin=NAME.K.P.gz,NAME.K.snp.P.gz`) starts from both, and with
+  `--prime=0 --max-iter=0` only evaluates the log-likelihood and the optimality check.
+* Output: `NAME.K.Q`, `NAME.K.ids` (the individuals, in Q's order), `NAME.K.P.gz` (one row per cluster of every
+  window, in input order, one column per ancestry: hapla's `.P` concatenated over the files) and, with `--snp`,
+  `NAME.K.snp.P.gz` (rows for allele 0 and allele 1 of each SNP). `--conv` works as for SNP data; `--supervised`,
+  `-P`, `--search`, `--svd`, `--pseudohaploid`, the parental model and evalAdmix are not available for haplotype
+  clusters.
+* The log-likelihood is hapla's (with SNPs, the weighted one hapla reports), so the two programs' solutions can be
+  compared directly. hapla's EM stops 0.1-750 log-units short of the optimum on the data we tried; `--Qin`
+  continues its solution.
 
 ### Parental and paired ancestry
 
