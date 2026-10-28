@@ -49,6 +49,7 @@ struct QDistance {
   double max_abs = 0;   // largest |dQ| over all individuals and ancestries (testQconv.R "max")
   double mean_sum = 0;  // mean over individuals of sum_k |dQ| (testQconv.R "mean")
   double rmse = 0;      // sqrt(mean over individuals of sum_k dQ^2) (testQconv.R "rmse")
+  int n_diff = 0;       // individuals with max_k |dQ| > 0.01
 };
 
 // Distance between Q matrices A and B (N x K), after matching A's columns to B's.
@@ -65,14 +66,16 @@ inline QDistance q_distance(const TA* A, const TB* B, int N, int K) {
   QDistance r;
   double sq = 0;
   for (int i = 0; i < N; i++) {
-    double s = 0;
+    double s = 0, mi = 0;
     for (int a = 0; a < K; a++) {
       const double d = (double)A[(size_t)i * K + a] - (double)B[(size_t)i * K + col[a]];
       r.max_abs = std::max(r.max_abs, std::fabs(d));
+      mi = std::max(mi, std::fabs(d));
       s += std::fabs(d);
       sq += d * d;
     }
     r.mean_sum += s;
+    r.n_diff += mi > 0.01;
   }
   r.mean_sum /= N;
   r.rmse = std::sqrt(sq / N);

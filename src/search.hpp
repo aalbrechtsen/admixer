@@ -456,7 +456,7 @@ struct FlipResult {
 // rarely helped). Returns the log-likelihood of x (at flip_tol).
 template <class Mod>
 FlipResult cross_flip(Mod& m, Vec& x, const std::vector<float>& Qo, const FitSettings& fs,
-                      const SearchSettings& ss, const char* what) {
+                      const SearchSettings& ss, const char* what, int max_tries = 1 << 30) {
   const int K = m.K, N = m.D.N;
   const size_t nP = m.nP;
   FitSettings ff = fs;
@@ -480,6 +480,7 @@ FlipResult cross_flip(Mod& m, Vec& x, const std::vector<float>& Qo, const FitSet
     }
     std::stable_sort(cand.begin(), cand.end(), [&](int u, int v) { return d[u] > d[v]; });
     for (int i : cand) {
+      if (res.flips >= max_tries) break;
       tried[i] = 1;
       Vec z = x;
       for (int a = 0; a < K; a++) z[nP + (size_t)i * K + a] = Qo[(size_t)i * K + col[a]];

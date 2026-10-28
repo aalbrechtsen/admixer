@@ -28,6 +28,8 @@ struct BatchSettings {
   int pool = 4;       // the crossover uses pairs of the best `pool` distinct solutions
   int gens = 3;       // crossover generations at most
   bool flips = true;  // single-individual flips from the pool into the best
+  double flip_frac = 1;  // flips only from members that differ from the best in at most this fraction of individuals
+  int flip_cap = 1 << 30;  // at most this many flips tried per member and pass
   int sm = 0;         // split-merge search afterwards with this patience (rounds); 0: none
   double sm_budget = 8;
 };
@@ -118,11 +120,12 @@ SearchResult run_batch(const Data& D, Mod& m, Vec& x, const FitSettings& fs, con
     for (int pass = 0, changed = 1; changed && pass < 3; pass++) {
       changed = 0;
       for (size_t u = 1; u < pool.size(); u++) {
-        if (q_distance(pool[u].x.data() + nP, x.data() + nP, N, K).max_abs < 0.01) continue;
+        const QDistance qd = q_distance(pool[u].x.data() + nP, x.data() + nP, N, K);
+        if (qd.max_abs < 0.01 || qd.n_diff > bs.flip_frac * N) continue;
         const std::vector<float> Qo(pool[u].x.begin() + nP, pool[u].x.end());
         char w[64];
         std::snprintf(w, sizeof w, "batch <- member %zu", u + 1);
-        const FlipResult f = cross_flip(m, x, Qo, fs, ss, w);
+        const FlipResult f = cross_flip(m, x, Qo, fs, ss, w, bs.flip_cap);
         ll = f.loglik, kept += f.kept, tried += f.flips, changed |= f.kept > 0;
       }
     }

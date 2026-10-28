@@ -697,6 +697,8 @@ int main(int argc, char** argv) {
     else if (s.rfind("--batch-pool=", 0) == 0) o.bs.pool = std::atoi(s.substr(13).c_str());
     else if (s.rfind("--batch-gens=", 0) == 0) o.bs.gens = std::atoi(s.substr(13).c_str());
     else if (s.rfind("--batch-flips=", 0) == 0) o.bs.flips = std::atoi(s.substr(14).c_str()) != 0;
+    else if (s.rfind("--batch-flip-frac=", 0) == 0) o.bs.flip_frac = std::atof(s.substr(18).c_str());
+    else if (s.rfind("--batch-flip-cap=", 0) == 0) o.bs.flip_cap = std::atoi(s.substr(17).c_str());
     else if (s.rfind("--batch-sm=", 0) == 0) o.bs.sm = std::atoi(s.substr(11).c_str());
     else if (s.rfind("--batch-sm-budget=", 0) == 0) o.bs.sm_budget = std::atof(s.substr(18).c_str());
     else if (s == "--search") o.search = true;
