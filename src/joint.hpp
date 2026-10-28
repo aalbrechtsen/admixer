@@ -15,6 +15,51 @@
 #include "hapclust.hpp"
 #include "model.hpp"
 
+// The second input's data with a weight per site (--input2-weight=FILE): forwards the per-entry kernels of Data row
+// by row and scales each row's log-likelihood, EM ratios and Newton quantities by its weight (the P steps are
+// unchanged by it; the Q step and log L are weighted). Without weights it forwards the tiles as they are.
+template <class Data>
+struct Weighted {
+  static constexpr const char* kind = Data::kind;
+  const Data& d;
+  std::vector<double> w;  // per site; empty: all 1
+  int M, N;
+  const std::vector<int>& nobs;
+  explicit Weighted(const Data& d_, std::vector<double> w_ = {}) : d(d_), w(std::move(w_)), M(d_.M), N(d_.N), nobs(d_.nobs) {}
+  double ll_offset() const { return d.ll_offset(); }
+  double tile_ll(int j0, int jn, int i0, int in, const double* H, double lo, double hi, bool all = false) const {
+    if (w.empty()) return d.tile_ll(j0, jn, i0, in, H, lo, hi, all);
+    double ll = 0;
+    for (int jj = 0; jj < jn; jj++) ll += w[j0 + jj] * d.tile_ll(j0 + jj, 1, i0, in, H + (size_t)jj * in, lo, hi, all);
+    return ll;
+  }
+  double tile_em(int j0, int jn, int i0, int in, double* R0, double* R1, double lo, double hi) const {
+    if (w.empty()) return d.tile_em(j0, jn, i0, in, R0, R1, lo, hi);
+    double ll = 0;
+    for (int jj = 0; jj < jn; jj++) {
+      double* r0 = R0 + (size_t)jj * in;
+      double* r1 = R1 + (size_t)jj * in;
+      const double wj = w[j0 + jj];
+      ll += wj * d.tile_em(j0 + jj, 1, i0, in, r0, r1, lo, hi);
+      for (int u = 0; u < in; u++) r0[u] *= wj, r1[u] *= wj;
+    }
+    return ll;
+  }
+  template <class TW>
+  double tile_wd(int j0, int jn, int i0, int in, double* T, TW* W, double lo, double hi) const {
+    if (w.empty()) return d.tile_wd(j0, jn, i0, in, T, W, lo, hi);
+    double ll = 0;
+    for (int jj = 0; jj < jn; jj++) {
+      double* t = T + (size_t)jj * in;
+      TW* v = W + (size_t)jj * in;
+      const double wj = w[j0 + jj];
+      ll += wj * d.tile_wd(j0 + jj, 1, i0, in, t, v, lo, hi);
+      for (int u = 0; u < in; u++) t[u] *= wj, v[u] = (TW)(v[u] * wj);
+    }
+    return ll;
+  }
+};
+
 template <class DA, class DB>
 struct JointData {
   static constexpr const char* kind = "joint";

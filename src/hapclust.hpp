@@ -130,6 +130,52 @@ struct SnpCounts {
   }
 };
 
+// Per-site weights of a second input (--input2-weight=FILE): one weight per line, in the order of the input's
+// sites (all of them, before any filter), or 'ID weight' per line (.bim SNP ID, beagle marker name, chrom:pos for
+// .gt.gz SNPs). Empty: none.
+struct SiteWeights {
+  std::string file;
+  bool by_id = false;
+  std::vector<double> w;              // positional
+  std::map<std::string, double> map;  // by ID
+  bool empty() const { return w.empty() && map.empty(); }
+  size_t count() const { return by_id ? map.size() : w.size(); }
+  // the weight of the site on line `line` of its input, with ID id
+  double get(size_t line, const std::string& id) const {
+    if (by_id) {
+      auto it = map.find(id);
+      if (it == map.end()) throw std::runtime_error(file + " has no weight for site " + id);
+      return it->second;
+    }
+    if (line >= w.size()) throw std::runtime_error(file + " has fewer weights than the input has sites");
+    return w[line];
+  }
+};
+inline SiteWeights read_site_weights(const std::string& fn) {
+  SiteWeights sw;
+  sw.file = fn;
+  std::ifstream f(fn);
+  if (!f) throw std::runtime_error("cannot open " + fn);
+  int cols = 0;
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream is(line);
+    std::vector<std::string> t;
+    for (std::string v; is >> v;) t.push_back(v);
+    if (t.empty() || t[0][0] == '#') continue;
+    if (t.size() > 2 || (cols && (int)t.size() != cols))
+      throw std::runtime_error(fn + ": every line must be 'weight' or 'ID weight': " + line);
+    cols = t.size();
+    char* e;
+    const double v = std::strtod(t.back().c_str(), &e);
+    if (*e || !(v >= 0) || !std::isfinite(v)) throw std::runtime_error(fn + ": bad weight: " + line);
+    if (cols == 1) sw.w.push_back(v);
+    else if (!sw.map.emplace(t[0], v).second) throw std::runtime_error(fn + " lists " + t[0] + " twice");
+  }
+  sw.by_id = cols == 2;
+  if (sw.empty()) throw std::runtime_error(fn + " has no weights");
+  return sw;
+}
+
 struct HapData {
   static constexpr const char* kind = "haplotype clusters";
   int N = 0;                       // individuals
@@ -191,7 +237,7 @@ inline bool gz_line(gzFile f, std::string& line) {
 //   (printf '#CHROM\tPOS'; bcftools query -l in.bcf | awk '{printf "\t%s",$1}'; echo;
 //    bcftools query -f '%CHROM\t%POS[\t%GT]\n' in.bcf) | gzip > snps.gt.gz
 inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std::string& keepfile,
-                                const std::string& snpfile, double snp_weight = 1) {
+                                const std::string& snpfile, double snp_weight = 1, const SiteWeights& sw = {}) {
   using hapc::read_lines;
   HapData D;
   D.nfiles = pfxs.size();
@@ -266,6 +312,8 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
     for (int w = 0; w < D.Wc; w++) iv[wins[w].chr].push_back({wins[w].b, wins[w].e, (long)w});
     for (auto& kv : iv) std::sort(kv.second.begin(), kv.second.end());
     std::vector<int> parent;
+    std::vector<double> fw;  // the SNPs' weights from --input2-weight=FILE
+    size_t nlines = 0;       // SNP lines read
     // the window of a SNP at chr:pos (hapla's rule), or -1
     auto window_of = [&](const std::string& chr, long pos) -> int {
       auto ivc = iv.find(chr);
@@ -300,12 +348,14 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
         double cm;
         long pos;
         if (!(is >> chr >> id >> cm >> pos)) throw std::runtime_error("bad line in " + pre + ".bim: " + line);
+        nlines++;
         const int w = window_of(hapc::strip_chr(chr), pos);
         if (w < 0) {
           D.snps_out++, j++;
           continue;
         }
         parent.push_back(w);
+        if (!sw.empty()) fw.push_back(sw.get(nlines - 1, id));
         const size_t g0 = D.S.G.size();
         D.S.G.resize(g0 + (size_t)D.N);
         for (int i = 0; i < D.N; i++) {
@@ -348,12 +398,14 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
         const std::string chr = hapc::strip_chr(std::string(p, t));
         char* e;
         const long pos = std::strtol(t + 1, &e, 10);
+        nlines++;
         const int w = window_of(chr, pos);
         if (w < 0) {
           D.snps_out++;
           continue;
         }
         parent.push_back(w);
+        if (!sw.empty()) fw.push_back(sw.get(nlines - 1, chr + ":" + std::to_string(pos)));
         for (int s = 0; s < S; s++) {
           if (*e != '\t') throw std::runtime_error(snpfile + ": too few genotypes on line " + std::to_string(lineno));
           const char* g = e + 1;
@@ -379,7 +431,11 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
     if (parent.empty()) throw std::runtime_error(snpfile + ": no SNP lies inside a cluster window");
     std::vector<int> cnt(D.Wc, 0);
     for (int w : parent) cnt[w]++;
-    for (int w : parent) D.wt.push_back(snp_weight / cnt[w]);
+    if (!sw.empty() && !sw.by_id && sw.w.size() != nlines)
+      throw std::runtime_error(sw.file + " has " + std::to_string(sw.w.size()) + " weights, " + snpfile + " " +
+                               std::to_string(nlines) + " SNPs");
+    // weights from a file are used as given; otherwise hapla's W / (SNPs in the window)
+    for (size_t u = 0; u < parent.size(); u++) D.wt.push_back(sw.empty() ? snp_weight / cnt[parent[u]] : fw[u]);
     D.S.M = parent.size();
     D.S.wt.assign(D.wt.begin() + D.Wc, D.wt.end());
   }
@@ -449,12 +505,12 @@ inline HapData read_hapclusters(const std::vector<std::string>& pfxs, const std:
 
 // INPUT = PREFIX.bca (one cluster set) or a file with one prefix per line (hapla's --filelist)
 inline HapData read_hapclusters(const std::string& input, const std::string& keepfile, const std::string& snpfile,
-                                double snp_weight = 1) {
+                                double snp_weight = 1, const SiteWeights& sw = {}) {
   std::vector<std::string> pfxs;
   if (input.size() > 4 && input.compare(input.size() - 4, 4, ".bca") == 0) pfxs.push_back(input.substr(0, input.size() - 4));
   else pfxs = hapc::read_lines(input);
   if (pfxs.empty()) throw std::runtime_error(input + " lists no cluster prefixes");
-  return read_hapclusters(pfxs, keepfile, snpfile, snp_weight);
+  return read_hapclusters(pfxs, keepfile, snpfile, snp_weight, sw);
 }
 
 namespace hapc {
