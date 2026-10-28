@@ -310,6 +310,15 @@ ok "hap --Qin --Pin --max-iter=0: log L of the written fit (6 decimals) within 0
   "$(ll_of hap_score.3.log)" "$(ll_of hap_snp.3.log)"
 run hap_qin hapc.bca 3 --keep=hapc.keep --snp=hapc_snp.gt.gz --Qin=hap_snp.3.Q
 ok "hap --Qin: continuing the fit gives log L >= the fit's - 1e-3" "a >= b - 1e-3" "$(ll_of hap_qin.3.log)" "$(ll_of hap_snp.3.log)"
+# --search on haplotype clusters (split direction from cluster counts, P refitted by Newton steps)
+run hap_search hapc.bca 3 -s 1 --search=4
+ok "hap --search: log L >= single run" "a >= b - $LLTOL" "$(ll_of hap_search.3.log)" "$(ll_of hap.3.log)"
+ok "hap --search: move table written" "a >= 2" "$(nrows hap_search.3.search)"
+run hap_sconv hapc.bca 3 -s 1 --keep=hapc.keep --snp=hapc_snp.gt.gz --search=3 --conv 2 -m 2
+ok "hap --snp --conv --search: exit code 0" "a == 0" "$(cat hap_sconv.rc)"
+ok "hap --snp --conv --search: searches mixed, a mix row" "a == 1 && b == 1" \
+  "$(grep -c '^Mixing the 2 searches' hap_sconv.3.log)" "$(grep -c '^mix' hap_sconv.3.conv)"
+ok "hap --snp --conv --search: log L >= single run" "a >= b - $LLTOL" "$(ll_of hap_sconv.3.log)" "$(ll_of hap_snp.3.log)"
 run hap_e1 hapc.bca 3 --supervised; ok "hap: --supervised is rejected" "a != 0" "$(cat hap_e1.rc)"
 run hap_e2 sim.bed 3 --snp=hapc_snp.gt.gz; ok "--snp with PLINK input is rejected" "a != 0" "$(cat hap_e2.rc)"
 

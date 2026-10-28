@@ -28,6 +28,7 @@
 
 #include "beagle.hpp"
 #include "fit.hpp"
+#include "hapclust.hpp"
 #include "io.hpp"
 #include "log.hpp"
 #include "model.hpp"
@@ -56,8 +57,8 @@ struct SearchSettings {
                              // falls into two groups (first / second eigenvalue); =random: uniformly
 };
 
-// Value of entry (j, i) for the split direction: genotype (copies of A2), or for GLs the expected genotype under
-// a flat prior. false: missing.
+// Value of entry (j, i): genotype (copies of A2), or for GLs the expected genotype under a flat prior. false:
+// missing. (Used by svdstart.hpp.)
 inline bool entry_value(const Genotypes& D, int j, int i, double& v) {
   const uint8_t g = D.get(j, i);
   v = g;
@@ -72,6 +73,41 @@ inline bool entry_value(const GLData& D, int j, int i, double& v) {
   return true;
 }
 
+// Features for the split direction: the SNPs; for haplotype clusters, the cluster rows of the cluster windows
+// (the SNPs of --snp are not needed for it).
+inline int n_features(const Genotypes& D) { return D.M; }
+inline int n_features(const GLData& D) { return D.M; }
+inline int n_features(const HapData& D) { return D.Jc; }
+// Haplotype clusters: the values of feature j for the individuals S, the copies of cluster j among each one's two
+// haplotypes (scaled to 2 haplotypes if one is missing; NAN: both missing).
+inline void hap_feature_values(const HapData& D, int j, const std::vector<int>& S, float* x) {
+  const int w = std::upper_bound(D.off.begin(), D.off.begin() + D.Wc + 1, j) - D.off.begin() - 1;
+  const int c = j - D.off[w];
+  const uint8_t* z = D.Z.data() + (size_t)w * 2 * D.N;
+  for (size_t u = 0; u < S.size(); u++) {
+    const uint8_t a = z[2 * (size_t)S[u]], b = z[2 * (size_t)S[u] + 1];
+    const int obs = (a != 255) + (b != 255);
+    x[u] = obs ? (float)(((a == c) + (b == c)) * 2.0 / obs) : NAN;
+  }
+}
+
+// P fitted to the Q in z (Q held fixed): ss.p_em EM steps; for haplotype clusters Newton steps (a convex problem
+// per window), at most ss.p_em, until log L gains less than 1.
+template <class Data>
+void fit_P_to_Q(Model<Data>& m, Vec& z, const SearchSettings& ss) {
+  Vec y(z.size());
+  std::fill(m.qfix.begin(), m.qfix.end(), 1);
+  for (int e = 0; e < ss.p_em; e++) {
+    m.em(z.data(), y.data());
+    z.swap(y);
+  }
+  std::fill(m.qfix.begin(), m.qfix.end(), 0);
+}
+inline void fit_P_to_Q(HapModel& m, Vec& z, const SearchSettings& ss) {
+  double ll;
+  m.fit_P(z.data(), 1.0, ss.p_em, ll);
+}
+
 // Sign of each individual of S on the first principal component of their centred values (SNP means over S,
 // missing entries 0), by power iteration on X'X without forming it. true = positive side. ratio: first / second
 // eigenvalue of X'X (second by deflation): large when the individuals fall into two groups, ~1 when they do not
@@ -83,19 +119,27 @@ struct SplitDir {
 template <class Data>
 SplitDir split_direction(const Data& D, const std::vector<int>& S, const SearchSettings& ss) {
   const int n = S.size();
-  const int step = std::max(1, D.M / std::max(1, ss.pc_snps));
+  const int nf = n_features(D);
+  const int step = std::max(1, nf / std::max(1, ss.pc_snps));
   std::vector<int> snps;
-  for (int j = 0; j < D.M; j += step) snps.push_back(j);
+  for (int j = 0; j < nf; j += step) snps.push_back(j);
   const int ms = snps.size();
   std::vector<float> X((size_t)ms * n);  // centred values, SNP-major
 #pragma omp parallel for schedule(static)
   for (int t = 0; t < ms; t++) {
     float* x = X.data() + (size_t)t * n;
-    double s = 0, v;
+    double s = 0;
     int c = 0;
-    for (int u = 0; u < n; u++)
-      if (entry_value(D, snps[t], S[u], v)) x[u] = (float)v, s += v, c++;
-      else x[u] = NAN;
+    if constexpr (std::is_same_v<Data, HapData>) {
+      hap_feature_values(D, snps[t], S, x);
+      for (int u = 0; u < n; u++)
+        if (!std::isnan(x[u])) s += x[u], c++;
+    } else {
+      double v;
+      for (int u = 0; u < n; u++)
+        if (entry_value(D, snps[t], S[u], v)) x[u] = (float)v, s += v, c++;
+        else x[u] = NAN;
+    }
     const double mean = c ? s / c : 0;
     for (int u = 0; u < n; u++) x[u] = std::isnan(x[u]) ? 0.f : (float)(x[u] - mean);
   }
@@ -165,15 +209,15 @@ struct Move {
   double weight = 1;      // --search-order=split: the split component's first / second eigenvalue
 };
 
-// All moves from the solution x: the merge pairs times every other component. Merge pairs: the NMERGE closest by
-// the mean squared P difference d_ab, and the NMERGE closest by d_ab m_a m_b / (m_a + m_b), m = total Q of a
+// All moves from the solution x (Mod: Model<Data> or HapModel): the merge pairs times every other component.
+// Merge pairs: the NMERGE closest by the mean squared P difference d_ab, and the NMERGE closest by d_ab m_a m_b / (m_a + m_b), m = total Q of a
 // component. The P of a component with little Q (an admixed group given a component of its own) is estimated from
 // few individuals; its sampling noise, ~ 1/m_a + 1/m_b, puts it far from every other component by d_ab alone.
 // On the reindeer data (K = 11) two runs stopped where the needed merge, of two such components, ranked 13th of
 // 55 by d_ab and 3rd scaled.
-template <class Data>
-std::vector<Move> make_moves(const Data& D, const Model<Data>& m, const Vec& x, const SearchSettings& ss) {
-  const int K = m.K, N = D.N, M = D.M;
+template <class Data, class Mod>
+std::vector<Move> make_moves(const Data& D, const Mod& m, const Vec& x, const SearchSettings& ss) {
+  const int K = m.K, N = D.N, M = m.nP / K;  // rows of P
   const double* P = x.data();
   const double* Q = x.data() + m.nP;
   std::vector<double> dist(K * K, 0.0);
@@ -257,8 +301,8 @@ struct SearchResult {
 // The search from x (a fitted solution with log-likelihood ll, at tolerance ss.tol). On return x is the best
 // solution, polished to -C. fs: the settings of a standard run (warm-up, seed); the
 // refits use its warm-up.
-template <class Data>
-SearchResult run_search(const Data& D, Model<Data>& m, Vec& x, double ll, const FitSettings& fs,
+template <class Data, class Mod>
+SearchResult run_search(const Data& D, Mod& m, Vec& x, double ll, const FitSettings& fs,
                         const SearchSettings& ss, double used, const std::string& table) {
   const int K = m.K, N = D.N;
   const size_t nP = m.nP;
@@ -300,25 +344,21 @@ SearchResult run_search(const Data& D, Model<Data>& m, Vec& x, double ll, const 
         q[mv.b] = q[mv.c], q[mv.c] = 0;
       }
       for (size_t t = 0; t < nP; t++) z[t] = 0.05 + 0.9 * unif(rng);
+      m.normalise_start(z.data());  // haplotype clusters: P columns to the simplex (no-op otherwise)
       seeds[u] = fs.seed + 7919 * (res.refits + u + 1);
     }
     std::vector<FitResult> rs(nm);
     // one refit: P by EM steps with Q held fixed, then warm-up and quasi-Newton (stopped early, abort_frac)
-    auto refit = [&](Model<Data>& mm, int u) {
+    auto refit = [&](Mod& mm, int u) {
       Vec& z = zs[u];
-      Vec y(z.size());
       mm.project(z.data());
-      std::fill(mm.qfix.begin(), mm.qfix.end(), 1);
-      for (int e = 0; e < ss.p_em; e++) {
-        mm.em(z.data(), y.data());
-        z.swap(y);
-      }
-      std::fill(mm.qfix.begin(), mm.qfix.end(), 0);
+      fit_P_to_Q(mm, z, ss);
       FitSettings fr = fs;
       fr.prime = 0, fr.tol = ss.tol, fr.seed = seeds[u];
-      Fitter<Model<Data>> fit(mm, fr);
+      Fitter<Mod> fit(mm, fr);
       fit.verbose = false;
-      if (ss.abort_frac > 0) {
+      // the early stop needs the warm-up (haplotype clusters have none: there it would judge the bare P fit)
+      if (ss.abort_frac > 0 && fs.minibatch > 1) {
         const double thr = ss.abort_frac * std::fabs(ll);
         fit.after_warmup = [&, thr](const Vec& v, double lv) {
           return lv < ll - thr || q_distance(v.data() + nP, x.data() + nP, N, K).max_abs < 0.01;
@@ -362,7 +402,7 @@ SearchResult run_search(const Data& D, Model<Data>& m, Vec& x, double ll, const 
   // polish: from the best solution to the tolerance of a standard run, without EM steps or warm-up
   FitSettings fp = fs;
   fp.prime = 0, fp.minibatch = 0;
-  Fitter<Model<Data>> fit(m, fp);
+  Fitter<Mod> fit(m, fp);
   fit.verbose = false;
   const FitResult r = fit.run(x);
   res.loglik = r.loglik, res.iterations = r.iterations;
@@ -397,8 +437,8 @@ struct FlipResult {
 // are recomputed. Individuals with in-between ancestry can sit stably in one of two states, and the state a run
 // needs is often found only by another run (on the reindeer data, flips with states from a run's own refits
 // rarely helped). Returns the log-likelihood of x (at flip_tol).
-template <class Data>
-FlipResult cross_flip(Model<Data>& m, Vec& x, const std::vector<float>& Qo, const FitSettings& fs,
+template <class Mod>
+FlipResult cross_flip(Mod& m, Vec& x, const std::vector<float>& Qo, const FitSettings& fs,
                       const SearchSettings& ss, const char* what) {
   const int K = m.K, N = m.D.N;
   const size_t nP = m.nP;
@@ -406,7 +446,7 @@ FlipResult cross_flip(Model<Data>& m, Vec& x, const std::vector<float>& Qo, cons
   ff.prime = 0, ff.minibatch = 0, ff.tol = ss.flip_tol;
   FlipResult res;
   {
-    Fitter<Model<Data>> fit(m, ff);
+    Fitter<Mod> fit(m, ff);
     fit.verbose = false;
     res.loglik = fit.run(x).loglik;
   }
@@ -427,7 +467,7 @@ FlipResult cross_flip(Model<Data>& m, Vec& x, const std::vector<float>& Qo, cons
       Vec z = x;
       for (int a = 0; a < K; a++) z[nP + (size_t)i * K + a] = Qo[(size_t)i * K + col[a]];
       m.project(z.data());
-      Fitter<Model<Data>> fit(m, ff);
+      Fitter<Mod> fit(m, ff);
       fit.verbose = false;
       const FitResult r = fit.run(z);
       res.flips++;

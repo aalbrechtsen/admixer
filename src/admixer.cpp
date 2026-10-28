@@ -114,7 +114,7 @@ static void usage(int code) {
       "                      the log-likelihood of Q, P\n"
       "  Output: NAME.K.Q, NAME.K.ids, NAME.K.P.gz (cluster rows of all windows, in input order; one column per\n"
       "  ancestry, as hapla's .P), NAME.K.snp.P.gz (with --snp: rows for allele 0 and allele 1 of each SNP).\n"
-      "  Not available: --supervised, -P, --minibatch, --parental, --paired, --from, evalAdmix, --search, --svd\n"
+      "  Not available: --supervised, -P, --minibatch, --parental, --paired, --from, evalAdmix, --svd\n"
       "advanced:\n"
       "  --bound=X           P in [X, 1-X], Q >= X (default 1e-5 for genotypes as ADMIXTURE, 1e-9 for GLs as NGSadmix)\n"
       "  --prime=X           EM steps before the main algorithm (default 5 for genotypes, 0 for GLs)\n"
@@ -428,7 +428,7 @@ static void analyse(Data& D, Options& o, double t0) {
     Fitter<ModelT> fit(m, fr);
     fit.verbose = r == 0;  // iteration details for the first run only
     FitResult res = fit.run(x);
-    if constexpr (!hap) if (o.search) {  // split-merge search from this fit
+    if (o.search) {  // split-merge search from this fit
       const SearchResult sr =
           run_search(D, m, x, res.loglik, fs, o.ss, o.qin.empty() ? o.ss.start_cost : 0.5,
                      o.out + "." + std::to_string(K) + (o.conv > 0 ? ".run" + std::to_string(r + 1) : "") + ".search");
@@ -478,7 +478,7 @@ static void analyse(Data& D, Options& o, double t0) {
     }
     FitSettings fp = fs;
     fp.prime = 0, fp.minibatch = 0;
-    Fitter<Model<Data>> fit(m, fp);
+    Fitter<ModelT> fit(m, fp);
     fit.verbose = false;
     const FitResult fm = fit.run(xm);
     Run mr{0, fm.loglik, omp_get_wtime() - t_mix, fm.iterations, std::vector<float>(xm.begin() + m.nP, xm.end()),
@@ -659,9 +659,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (hap && (o.supervised || o.projection || o.paired || o.parental || o.pseudohaploid || !o.from.empty() ||
-              o.minibatch > 1 || o.search || o.svd == 1)) {
+              o.minibatch > 1 || o.svd == 1)) {
     std::fprintf(stderr, "haplotype cluster input: --supervised, -P, --parental, --paired, --pseudohaploid, --from, "
-                         "--minibatch, --search and --svd are not supported\n");
+                         "--minibatch and --svd are not supported\n");
     return 1;
   }
   if (o.pseudohaploid && (gl || o.parental || o.paired || !o.from.empty())) {
