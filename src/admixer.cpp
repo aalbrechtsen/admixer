@@ -31,6 +31,7 @@
 #include "multistart.hpp"
 #include "parental.hpp"
 #include "search.hpp"
+#include "batch.hpp"
 #include "svdstart.hpp"
 
 static const char* VERSION = "0.2.13";
@@ -174,6 +175,8 @@ struct Options {
   bool input2_wnum = false;  // a number was given
   std::string input2_wfile;
   SearchSettings ss;
+  BatchSettings bs;
+  bool batch = false;  // --search-batch=B: batch lineages (batch.hpp) instead of the split-merge search
   bool search = false;  // --search
   int svd = 0;          // --svd: SVD/ALS start (the first run of --conv)
   std::string thread_note;  // why -j was capped, or that it exceeds the physical cores (printed in the log)  // --smallk: register-blocked kernels for small K instead of OpenBLAS in the Newton steps
@@ -505,10 +508,19 @@ static void analyse(Data& D, Options& o, double t0) {
       fr.minibatch = o.minibatch >= 0 ? o.minibatch : 0;
     }
     if (o.search) fr.tol = std::max(fs.tol, o.ss.tol);  // the start of a search is fitted loosely
-    Fitter<ModelT> fit(m, fr);
-    fit.verbose = r == 0;  // iteration details for the first run only
-    FitResult res = fit.run(x);
-    if (o.search) {  // split-merge search from this fit
+    FitResult res;
+    if (o.batch) {  // a batch lineage (its own random starts)
+      FitSettings fb = fs;
+      fb.seed = fr.seed;
+      const SearchResult sr = run_batch(D, m, x, fb, o.ss, o.bs,
+                                        o.out + "." + std::to_string(K) + (o.conv > 0 ? ".run" + std::to_string(r + 1) : "") + ".search");
+      res.loglik = sr.loglik, res.iterations = sr.iterations, res.seconds = omp_get_wtime() - t_run;
+    } else {
+      Fitter<ModelT> fit(m, fr);
+      fit.verbose = r == 0;  // iteration details for the first run only
+      res = fit.run(x);
+    }
+    if (o.search && !o.batch) {  // split-merge search from this fit
       const SearchResult sr =
           run_search(D, m, x, res.loglik, fs, o.ss, o.qin.empty() ? o.ss.start_cost : 0.5,
                      o.out + "." + std::to_string(K) + (o.conv > 0 ? ".run" + std::to_string(r + 1) : "") + ".search");
@@ -681,6 +693,12 @@ int main(int argc, char** argv) {
     else if (s.rfind("--search-patience=", 0) == 0) o.ss.patience = std::atoi(s.substr(18).c_str());
     else if (s == "--search-order=split") o.ss.order_split = true;
     else if (s == "--search-order=random") o.ss.order_split = false;
+    else if (s.rfind("--search-batch=", 0) == 0) o.search = o.batch = true, o.bs.starts = std::atoi(s.substr(15).c_str());
+    else if (s.rfind("--batch-pool=", 0) == 0) o.bs.pool = std::atoi(s.substr(13).c_str());
+    else if (s.rfind("--batch-gens=", 0) == 0) o.bs.gens = std::atoi(s.substr(13).c_str());
+    else if (s.rfind("--batch-flips=", 0) == 0) o.bs.flips = std::atoi(s.substr(14).c_str()) != 0;
+    else if (s.rfind("--batch-sm=", 0) == 0) o.bs.sm = std::atoi(s.substr(11).c_str());
+    else if (s.rfind("--batch-sm-budget=", 0) == 0) o.bs.sm_budget = std::atof(s.substr(18).c_str());
     else if (s == "--search") o.search = true;
     else if (s.rfind("--search=", 0) == 0) o.search = true, o.ss.budget = std::atof(s.substr(9).c_str());
     else if (s.rfind("--input2-weight", 0) == 0) {  // a number, or a file of per-site weights
