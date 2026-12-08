@@ -47,6 +47,9 @@ inline int cv_fold(int jin, int i, unsigned long seed, int V) {
 struct CVScore {
   double dev = 0, ll = 0;  // sums over the masked entries: deviance, predictive log-likelihood (binomial)
   size_t n = 0;
+  // breakdown by how extreme the prediction is: t = min(h, 1-h) < 1e-3, [1e-3, 1e-2), >= 1e-2
+  double dev_bin[3] = {0, 0, 0};
+  size_t n_bin[3] = {0, 0, 0};
 };
 
 // Deviance and predictive log-likelihood of the entries of fold f (genotypes from the full data D), at x.
@@ -57,9 +60,9 @@ inline CVScore cv_score(const Genotypes& D, const std::vector<int>& perm, const 
   const int n = D.ploidy();
   const double lchoose[3] = {0, n == 2 ? std::log(2.0) : 0, 0};
   CVScore s;
-  double dev = 0, ll = 0;
-  size_t cnt = 0;
-#pragma omp parallel reduction(+ : dev, ll, cnt)
+  double dev = 0, ll = 0, d0 = 0, d1 = 0, d2 = 0;
+  size_t cnt = 0, c0 = 0, c1 = 0, c2 = 0;
+#pragma omp parallel reduction(+ : dev, ll, cnt, d0, d1, d2, c0, c1, c2)
   {
     std::vector<uint8_t> g(D.N);
 #pragma omp for schedule(dynamic, 64)
@@ -73,14 +76,21 @@ inline CVScore cv_score(const Genotypes& D, const std::vector<int>& perm, const 
         for (int k = 0; k < K; k++) h += q[k] * p[k];
         h = std::min(std::max(h, 1e-12), 1 - 1e-12);
         const double gi = g[i], mu = n * h;
-        if (gi > 0) dev += gi * std::log(gi / mu);
-        if (gi < n) dev += (n - gi) * std::log((n - gi) / (n - mu));
+        double de = 0;
+        if (gi > 0) de += gi * std::log(gi / mu);
+        if (gi < n) de += (n - gi) * std::log((n - gi) / (n - mu));
+        dev += de;
+        const double t = std::min(h, 1 - h);
+        if (t < 1e-3) d0 += de, c0++;
+        else if (t < 1e-2) d1 += de, c1++;
+        else d2 += de, c2++;
         ll += lchoose[g[i]] + gi * std::log(h) + (n - gi) * std::log(1 - h);
         cnt++;
       }
     }
   }
   s.dev = dev, s.ll = ll, s.n = cnt;
+  s.dev_bin[0] = d0, s.dev_bin[1] = d1, s.dev_bin[2] = d2, s.n_bin[0] = c0, s.n_bin[1] = c1, s.n_bin[2] = c2;
   return s;
 }
 
@@ -111,7 +121,8 @@ inline void run_cv(const Genotypes& D, const std::vector<int>& perm, int K, doub
   FILE* fp = std::fopen(fn.c_str(), "w");
   if (!fp) throw std::runtime_error("cannot write " + fn);
   std::fprintf(fp, "fold\tstart\tseed\tloglik_train\tloglik_diff_fold_best\tmax_dQ_fold_best\tmax_dQ_full\titerations\t"
-                   "seconds\tn_masked\tdeviance\tpred_loglik\tchosen\n");
+                   "seconds\tn_masked\tdeviance\tpred_loglik\tchosen\tn_h_lt_1e-3\tdev_h_lt_1e-3\tn_h_1e-3_1e-2\tdev_h_1e-3_1e-2\t"
+                   "n_h_ge_1e-2\tdev_h_ge_1e-2\n");
   const QDistance d0;
   CVScore tot_warm, tot_multi;
   std::vector<double> fold_warm, fold_multi;
@@ -186,9 +197,10 @@ inline void run_cv(const Genotypes& D, const std::vector<int>& perm, int K, doub
         fold_multi.push_back(r.sc.dev / r.sc.n);
       }
       const QDistance db = multi ? q_distance(r.x.data() + m.nP, rs[best].x.data() + m.nP, D.N, K) : d0;
-      std::fprintf(fp, "%d\t%s\t%lu\t%.6f\t%.6f\t%.6g\t%.6g\t%d\t%.2f\t%zu\t%.8f\t%.6f\t%d\n", f + 1, r.start.c_str(),
+      std::fprintf(fp, "%d\t%s\t%lu\t%.6f\t%.6f\t%.6g\t%.6g\t%d\t%.2f\t%zu\t%.8f\t%.6f\t%d\t%zu\t%.4f\t%zu\t%.4f\t%zu\t%.4f\n", f + 1, r.start.c_str(),
                    r.seed, r.res.loglik, r.res.loglik - best_ll, db.max_abs, r.dfull.max_abs, r.res.iterations,
-                   r.res.seconds, r.sc.n, r.sc.dev / r.sc.n, r.sc.ll, (int)chosen);
+                   r.res.seconds, r.sc.n, r.sc.dev / r.sc.n, r.sc.ll, (int)chosen, r.sc.n_bin[0], r.sc.dev_bin[0],
+                   r.sc.n_bin[1], r.sc.dev_bin[1], r.sc.n_bin[2], r.sc.dev_bin[2]);
     }
     std::fflush(fp);
     if (warm)
