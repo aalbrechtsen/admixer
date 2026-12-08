@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "beagle.hpp"
+#include "cv.hpp"
 #include "evaladmix.hpp"
 #include "fit.hpp"
 #include "io.hpp"
@@ -29,7 +30,7 @@
 #include "search.hpp"
 #include "svdstart.hpp"
 
-static const char* VERSION = "0.2.13";
+static const char* VERSION = "0.2.13-cv";
 
 static void usage(int code) {
   std::printf(
@@ -111,6 +112,15 @@ static void usage(int code) {
       "  --smallk=X          1 (default): register-blocked kernels for K = 2-7 in the Newton steps; 0: OpenBLAS\n"
       "  --qn-damp=X         retry a rejected quasi-Newton extrapolation up to X times with the step scaled by\n"
       "                      --qn-damp-factor (default X = 2, factor 0.5; X = 0: ADMIXTURE's rule, F(F(x)) at once)\n"
+      "  --cv[=V]            cross-validation with V folds (default 5; as ADMIXTURE --cv): the non-missing genotypes\n"
+      "                      are split into V folds, each fold is masked and refitted, and the CV error (mean deviance\n"
+      "                      of the masked genotypes) is printed; per-fold details in NAME.K.cv. PLINK input only.\n"
+      "                      Without --conv the fold fits start from the full-data solution (as ADMIXTURE); with\n"
+      "                      --conv X each fold is fitted from random starts until X agree (or -m), and the best run\n"
+      "                      predicts (the full data are fitted with --conv as usual)\n"
+      "  --cv-mode=warm|multi|both  override the fold fits: warm start, random starts (--conv X/-m, default 3/10),\n"
+      "                      or both on the same folds\n"
+      "  --cv-seed=X         seed of the fold assignment (default: --seed)\n"
       "  -h, --help          this help\n",
       VERSION);
   std::exit(code);
@@ -136,6 +146,8 @@ struct Options {
   std::string from;  // --from: P and Q of an earlier run, no fit
   std::string qin, pin;  // --Qin/--Pin: start from this Q (and P)
   SearchSettings ss;
+  CVSettings cv;
+  std::string cv_seed;  // --cv-seed: fold assignment (default: --seed)
   bool search = false;  // --search
   int svd = 0;          // --svd: SVD/ALS start (the first run of --conv)
   std::string thread_note;  // why -j was capped, or that it exceeds the physical cores (printed in the log)  // --smallk: register-blocked kernels for small K instead of OpenBLAS in the Newton steps
@@ -480,6 +492,16 @@ static void analyse(Data& D, Options& o, double t0) {
     write_matrix(pre + (o.gz ? ".P.gz" : ".P"), Pout.data(), D.M, K, o.gz);
   }
   post_fit(D, o, m, x, pre);
+  if (o.cv.folds > 0) {
+    if constexpr (std::is_same_v<Data, Genotypes>) {
+      CVSettings cs = o.cv;
+      cs.seed = o.cv_seed.empty() ? fs.seed : std::strtoul(o.cv_seed.c_str(), nullptr, 10);
+      cs.fit_seed = fs.seed;
+      if (cs.mode < 0) cs.mode = o.conv > 0 ? 1 : 0;
+      if (o.conv > 0) cs.conv = o.conv, cs.max_runs = o.max_runs, cs.conv_thres = o.conv_thres;
+      run_cv(D, perm, K, o.bound, o.smallk, x, fs, cs, pre);
+    }
+  }
 }
 
 int main(int argc, char** argv) {
@@ -502,6 +524,12 @@ int main(int argc, char** argv) {
     else if (s == "--no-gzip") o.gz = false;
     else if (s == "--no-P") o.write_P = false;
     else if (s == "--keep-missing") o.glf.skip_missing = false;
+    else if (s == "--cv") o.cv.folds = 5;
+    else if (s.rfind("--cv=", 0) == 0) o.cv.folds = std::atoi(s.substr(5).c_str());
+    else if (s.rfind("--cv-seed=", 0) == 0) o.cv_seed = s.substr(10);
+    else if (s == "--cv-mode=warm") o.cv.mode = 0;
+    else if (s == "--cv-mode=multi") o.cv.mode = 1;
+    else if (s == "--cv-mode=both") o.cv.mode = 2;
     else if (s == "--svd") o.svd = 1;
     else if (s.rfind("--svd=", 0) == 0) o.svd = std::atoi(s.substr(6).c_str()) != 0;
     else if (s.rfind("--search-abort-frac=", 0) == 0) o.ss.abort_frac = std::atof(s.substr(20).c_str());
@@ -555,6 +583,10 @@ int main(int argc, char** argv) {
     usage(1);
   if ((o.search || !o.qin.empty()) && (o.projection || o.supervised || !o.from.empty() || (!o.qin.empty() && o.conv > 0))) {
     std::fprintf(stderr, "--search and --Qin cannot be combined with -P, --supervised or --from, nor --Qin with --conv\n");
+    return 1;
+  }
+  if (o.cv.folds != 0 && (o.cv.folds < 2 || is_beagle(o.input) || o.projection || o.supervised || !o.from.empty())) {
+    std::fprintf(stderr, "--cv=V needs V >= 2 and PLINK input, without -P, --supervised or --from\n");
     return 1;
   }
   if (!o.pin.empty() && o.qin.empty()) {
