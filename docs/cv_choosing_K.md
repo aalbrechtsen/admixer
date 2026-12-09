@@ -1,0 +1,215 @@
+# Why standard CV is inappropriate for determining K
+
+8 December 2026
+
+## Summary
+
+Standard CV (as in ADMIXTURE: one random start, warm-start folds, raw deviance) is unreliable for choosing K, for two reasons:
+
+1. **The fits do not reach the maximum at high K.** Single starts find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8, and the fold fits inherit this. At K = 7, non-converged fits give CV error 0.790–0.880 against 0.790 when converged, and every value at K ≥ 8 comes from non-converged fits.
+2. **The effective sample size is small at high K.** Each component is then fitted on only a few individuals (about 10 per locality here). Their allele frequencies hit the 1e−5 bound at SNPs where those individuals carry no copy of an allele, and masked genotypes at those SNPs dominate the deviance. Because of this, even fully converged folds put the CV minimum at K = 4.
+
+Fixing reason 1 alone (converged fits) does not move the minimum. Fixing reason 2 as well, by shrinking P with a pseudo-count of 0.5–2 before scoring, moves it to K = 6, with K = 7 nearly tied.
+
+**evalAdmix is a better alternative.** There is no true K, only more or less useful ones. evalAdmix's correlation of residuals shows what structure each K leaves unexplained. Here K = 7 is the smallest K that leaves none, and K = 8–10 add nothing. This needs one converged fit per K and no folds, and admixer computes it by default.
+
+Data: blue wildebeest noLD, N = 73 individuals from 7 localities, M = 37,567 SNPs.
+
+- **Convergence.** Single starts (ADMIXTURE or admixer) find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8. `--conv 5 -m 50` converges for K = 2–5 and 7, false-converges for 2 of 3 seeds at K = 6, and never converges at K ≥ 8.
+- **CV with converged folds.** Running 5–50 random starts per fold, with the `--conv` test inside each fold, gives the same CV error as ADMIXTURE-style warm-start folds at K = 2–5 and 7. It does not lower CV at K = 6–7.
+- **Effect of non-convergence.** Mixed: at K = 7 non-converged fits score higher (0.790–0.880 vs 0.790); at K = 6 the local optimum scores lower (0.723 vs 0.770).
+- **More folds** (5 → 100) lower the CV error, most at high K, but raw CV still picks K = 4.
+- **P shrinkage** with a = 0.5–2 picks K = 6 at every fold count; K = 7 is within 0.004.
+
+## Data and methods
+
+All runs use the blue wildebeest noLD data from the admixer README example: N = 73 individuals from 7 localities (about 10 per locality), M = 37,567 SNPs, PLINK bed. evalAdmix supports K = 7, and the README's K = 7 solution (log L −2,906,767.50) is the global maximum found here.
+
+**CV error.** Both programs mask a random set of non-missing genotypes per fold, refit, and score the masked entries by the binomial deviance d = g·log(g/μ) + (2−g)·log((2−g)/(2−μ)), with μ = 2·Σ_k q_ik·p_jk. CV error = mean d over all masked entries. admixer's scale matches ADMIXTURE's (K = 3: 0.6762 vs 0.6765).
+
+**ADMIXTURE 1.3.0** `--cv=5`: one full-data fit from one random start, then each fold refit warm-started from that fit with a looser convergence criterion. One seed per CV; the seed also changes the fold split. Run for seeds 1–10, K = 2–10.
+
+**admixer --cv** (test build 0.2.13-cv, branch `cv`): a fixed fold split (`--cv-seed=1`) so methods are compared on identical folds. Fold fits run in one of two modes:
+
+| Mode | Full-data fit | Each fold |
+|---|---|---|
+| warm (as ADMIXTURE) | 1 start, or `--conv` (best of several) | 1 refit, warm-started from the full fit |
+| multi (random starts) | `--conv` | `--conv` test inside the fold: 5–50 random starts, the best-log L fit predicts |
+
+**Convergence.** `--conv X -m 50` runs random starts until X runs agree with the best run (max |ΔQ| < 0.01 after matching components), up to 50 runs. A run is called converged only when it reached that agreed best solution. ADMIXTURE's convergence is unknown: it has no multi-start test.
+
+**P shrinkage.** For prediction only, each fold's P is shrunk by a pseudo-count a: p′ = (n_k·p + a)/(n_k + 2a), where n_k = training alleles assigned to component k (Σ_i 2·q_ik over training individuals). The fit itself is unchanged.
+
+## Convergence of the full-data fit
+
+Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 about half do, and at K ≥ 8 none of 10 do. ADMIXTURE and admixer behave the same.
+
+| K | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|
+| admixer single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 5 | 5 | 0 | 0 | 0 |
+| ADMIXTURE single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 3 | 5 | 0 | 0 | 0 |
+
+**--conv**** can declare false convergence at K = 6.** A local optimum (log L −2,956,299.45) catches most random starts; the global maximum is −2,938,954.71.
+
+- `--conv 3 -m 10`: seeds 101 and 201 stopped after 4 runs with 3 agreeing on the local optimum.
+- `--conv 5 -m 50`: seeds 101 and 201 still stopped on it (5 of 6 runs agree). Only seed 1 found the global maximum.
+- Raising the agreement count alone does not fix this; more seeds, or a split-merge search, are needed.
+
+**K = 2–5 and K = 7 converge correctly** with `--conv 3` and `--conv 5` for all three seeds (1, 101, 201). The K = 7 solution equals the README example.
+
+**K ≥ 8 never converges.** With `--conv 5 -m 50`, every seed ended with “1 of 50 runs agree” at K = 8, 9 and 10: each start lands on a different solution. At K = 8, `--conv 3` false-converged for seeds 1 and 201 (−2,883,287.00 and −2,882,879.95) while seed 101 found a better −2,882,723.65.
+
+**Inside CV folds** (random starts per fold, `--conv 5 -m 50`, 5 folds × 3 seeds) the starts needed per fold were:
+
+| K | starts per fold | folds converged |
+|---|---|---|
+| 2–3 | 5 | 15 of 15 |
+| 4–5 | 5–7 | 15 of 15 |
+| 6 | 5–28 | 15 of 15 |
+| 7 | 6–21 | 15 of 15 |
+| 8 | 23–50 | 9 of 15 |
+| 9–10 | 50 | 0 of 15 |
+
+## CV error by K: ADMIXTURE vs admixer (5 folds)
+
+All methods put the CV minimum at K = 3–4 (CV error 0.676), whether or not the fold fits converge. Converged random-start folds do not give a lower CV error than ADMIXTURE's single warm-start folds; at K = 2–5 they give the same value to 3 decimals.
+
+![CV error by K for ADMIXTURE and three admixer CV methods, 5 folds; marker shows convergence](cv_choosing_K/cv_by_K.png)
+
+Median CV error over seeds (range in brackets). ADMIXTURE and admixer single start: 10 seeds each. admixer `--conv 5 -m 50`: seeds 1, 101, 201.
+
+| K | ADMIXTURE (1 seed per CV) | admixer, 1 start, warm folds | admixer `--conv 5`, warm folds | admixer `--conv 5`, 5–50 random starts per fold |
+|---|---|---|---|---|
+| 2 | 0.712 | 0.712 | 0.712 | 0.712 |
+| 3 | 0.676 | 0.676 | 0.676 | 0.676 |
+| 4 | 0.676 (0.674–0.697) | 0.676 (0.676–0.702) | 0.676 | 0.676 |
+| 5 | 0.697 (0.693–0.701) | 0.701 | 0.701 | 0.701 |
+| 6 | 0.767 (0.709–0.805) | 0.746 (0.723–0.770) | 0.723 (0.723–0.770) | 0.761 (0.760–0.770) |
+| 7 | 0.785 (0.774–0.874) | 0.794 (0.790–0.880) | 0.790 | 0.790 |
+| 8 | 0.867 (0.830–0.890) | 0.888 (0.863–0.917) | 0.902 (0.888–0.902) | 0.882 (0.870–0.885) |
+| 9 | 0.972 (0.910–0.982) | 0.983 (0.968–0.992) | 0.952 (0.951–0.952) | 0.982 (0.981–0.984) |
+| 10 | 1.046 (0.959–1.071) | 1.083 (1.034–1.105) | 1.075 (1.064–1.076) | 1.087 (1.087–1.100) |
+
+- **ADMIXTURE's spread comes from two sources:** the fold split changes with its seed, and its full fit lands on different optima. admixer keeps one fold split, so its spread is only the optimum.
+- **At K = 6 a non-converged fit can score better.** The local optimum (log L −2,956,299) gives CV 0.723 with warm folds; the global maximum gives 0.770. Why the worse fit predicts better was not examined.
+- **At K = 7 all converged fits give 0.790.** Non-converged single starts give 0.790–0.880, i.e. higher, which supports the original hypothesis for this K, but the converged value is still far above K = 3–4.
+- **K ≥ 8 values come from non-converged fits** in every method; they rise steeply and do not affect the choice of K.
+
+## Why CV penalises K = 7: overconfident allele frequencies
+
+The rise in CV error above K = 4 comes almost entirely from a small set of masked entries whose predicted allele frequency h = Σ_k q_ik·p_jk is within 0.001 of 0 or 1. On all other entries the error keeps falling up to K = 6–7.
+
+With 7 localities of about 10 individuals, components at K ≥ 5 are each fitted on a few individuals. Their P estimates hit the bound (1e−5) at any SNP where the training individuals happen to carry no copy of an allele. A masked genotype that carries it then costs a very large deviance. The share of such extreme predictions grows with K, and so does their cost.
+
+| K | CV error | masked entries with min(h, 1−h) < 0.001 | their contribution to CV error | contribution of all other entries |
+|---|---|---|---|---|
+| 2 | 0.712 | 1.0% | 0.002 | 0.710 |
+| 3 | 0.677 | 3.1% | 0.019 | 0.658 |
+| 4 | 0.676 | 5.0% | 0.035 | 0.640 |
+| 5 | 0.701 | 7.2% | 0.081 | 0.620 |
+| 6 | 0.770 | 9.7% | 0.170 | 0.600 |
+| 7 | 0.790 | 11.4% | 0.192 | 0.598 |
+| 8 | 0.888 | 13.0% | 0.296 | 0.592 |
+| 10 | 1.064 | 16.0% | 0.485 | 0.579 |
+
+admixer 5-fold CV, `--conv 3` full fit (seed 1, global maximum for K ≤ 7), warm-start folds. Contributions sum to the CV error (entries with h within 0.001–0.01 of the bounds add ≤ 0.002).
+
+So the CV minimum at K = 3–4 is a property of the deviance score on small groups, not of the fits. The fix tested here is to shrink P towards 0.5 before predicting (sections below). Their cost shrinks as fewer genotypes are masked per fold (more folds) and as the pseudo-count grows.
+
+## Number of folds: 5 to 100
+
+More folds lower the CV error, most at high K, but raw CV still picks K = 4 at every fold count. Going from 5 to 100 folds lowers K = 4 by 0.022 and K = 7 by 0.080. Beyond 50 folds the values barely change.
+
+![CV error by K for 5, 10, 20, 50 and 100 folds, raw and with P shrunk by a pseudo-count of 0.5](cv_choosing_K/cv_by_folds.png)
+
+admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5–50 random starts per fold, one fold split (`--cv-seed=1`). Every fold converged for K ≤ 7 at every fold count.
+
+| K | 5 folds (20% masked) | 10 folds (10%) | 20 folds (5%) | 50 folds (2%) | 100 folds (1%) |
+|---|---|---|---|---|---|
+| 2 | 0.712 | 0.709 | 0.708 | 0.708 | 0.707 |
+| 3 | 0.676 | 0.668 | 0.665 | 0.662 | 0.662 |
+| 4 | **0.676** | **0.663** | **0.658** | **0.654** | **0.654** |
+| 5 | 0.701 | 0.674 | 0.666 | 0.662 | 0.661 |
+| 6 | 0.761 | 0.727 | 0.711 | 0.699 | 0.696 |
+| 7 | 0.790 | 0.741 | 0.723 | 0.713 | 0.710 |
+| 8 | 0.870 (3 of 5 folds converged) | 0.833 (5 of 10) | 0.811 (10 of 20) | 0.800† | 0.799† |
+
+† warm-start folds from the pseudo-count runs; the random-start runs at these settings were stopped (100 folds) or had not finished (50 folds).
+
+The gap between K = 4 and K = 5 shrinks from 0.025 to 0.007, so with many folds the CV curve is nearly flat from K = 3 to 5. K = 7 stays 0.056 above the minimum. The cost per fold also grows with V: 100-fold CV at K = 8 with random starts would take about 6 hours on 2 threads.
+
+## Shrinking P before predicting
+
+With a pseudo-count a = 0.5–2, CV picks K = 6 at every fold count, and K = 7 is within 0.001–0.004 of it. Without shrinkage it picks K = 4; with too little (a ≤ 0.1) or too much (a = 10) it picks K = 4–5.
+
+![CV error by K for pseudo-counts 0.01 to 10 at each fold count, and the K with the lowest CV error](cv_choosing_K/cv_pseudo.png)
+
+admixer `--conv 5 -m 50` full fit, seed 1, warm-start folds, fold split `--cv-seed=1`. P is shrunk only when scoring the masked entries: p′ = (n_k·p + a)/(n_k + 2a).
+
+| Pseudo-count a | 5 folds | 10 folds | 20 folds | 50 folds | 100 folds |
+|---|---|---|---|---|---|
+| none | 4 | 4 | 4 | 4 | 4 |
+| 0.01 | 4 | 4 | 5 | 5 | 5 |
+| 0.05 | 4 | 5 | 5 | 5 | 5 |
+| 0.1 | 5 | 5 | 5 | 5 | 5 |
+| 0.25 | 5 | 5 | 6 | 6 | 6 |
+| 0.5 | 6 | 6 | 6 | 6 | 6 |
+| 1 | 6 | 6 | 6 | 6 | 6 |
+| 2 | 6 | 6 | 6 | 6 | 6 |
+| 5 | 5 | 5 | 5 | 6 | 6 |
+| 10 | 5 | 5 | 5 | 5 | 5 |
+
+K with the lowest CV error for each pseudo-count and fold count.
+
+**The best pseudo-count is a = 1** (a Beta(1, 1) prior): it gives the lowest CV error at K = 5–7 for every fold count (a = 2 is within 0.001). At 100 folds it scores K = 5 / 6 / 7 at 0.6258 / 0.6209 / 0.6221; at 5 folds, 0.6350 / 0.6322 / 0.6350. So K = 6 and 7 are nearly tied and both clearly beat K = 3–4 (0.639–0.660), in line with evalAdmix's support for K = 7.
+
+Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves the minimum back down.
+
+## evalAdmix: choosing the most useful K
+
+There is no true K. The admixture model is a simplification of the population history, and each K is a different summary of the data. The question is not which K is true but which is useful. A practical answer is the smallest K whose fit leaves no structure unexplained.
+
+evalAdmix tests this directly. It correlates the residuals (observed genotype minus the genotype predicted from Q and P) between every pair of individuals. If the model fits, the residuals are uncorrelated. Structure the model misses shows up as positive correlation within a group, and negative correlation between groups that share a component they should not. admixer writes these correlations by default (`NAME.K.corres.txt`, 0.1 s here), so this costs nothing beyond the fits.
+
+For each K we averaged the residual correlations within each locality and between each pair of localities, and took the largest absolute mean:
+
+![Largest absolute mean residual correlation within a locality (blue) and between two localities (grey) for K = 2–10. K = 8–10 (shaded) did not converge.](cv_choosing_K/evaladmix_summary.png)
+
+![evalAdmix correlation of residuals for K = 2–10, drawn with evalAdmix's plotCorRes (visFuns.R). Upper triangle: correlation between each pair of individuals. Lower triangle: mean correlation for each pair of localities. Colour scale −0.1 to 0.1.](cv_choosing_K/evaladmix_corres_K2-10.png)
+
+The figure is drawn with evalAdmix's own plotCorRes. The lower triangle shows the locality means that the table summarises. At K = 7 every locality block is neutral, and K = 8–10 look the same.
+
+| K | largest within a locality | largest between two localities | mean \|r\| | fit |
+|---|---|---|---|---|
+| 2 | 0.496 (C-Luangwa) | 0.234 | 0.072 | converged |
+| 3 | 0.355 (C-Luangwa) | 0.145 | 0.028 | converged |
+| 4 | 0.355 (C-Luangwa) | 0.146 | 0.015 | converged |
+| 5 | 0.357 (C-Luangwa) | 0.104 | 0.010 | converged |
+| 6 | 0.056 (E-Amboseli) | 0.039 | 0.008 | converged |
+| **7** | **0.003** | **0.001** | **0.005** | converged |
+| 8 | 0.003 | 0.001 | 0.005 | not converged |
+| 9 | 0.003 | 0.001 | 0.005 | not converged |
+| 10 | 0.003 | 0.001 | 0.005 | not converged |
+
+admixer --conv 5 -m 50 -s 1 on the full data (N = 73, M = 37,567). K = 2–7 converged to the global maxima (K = 6: −2,938,954.71; K = 7: −2,906,767.50); K = 8–10 are the best of 50 starts. Localities have 3 (C-Luangwa) to 28 (W-Serengeti) individuals.
+
+- **K = 2–5** leave whole localities unexplained: C-Luangwa (0.36) until K = 6, B-Ethosha (0.28) and N-Selous (0.20) at K = 3–4, E-Monduli and E-Nairobi at K = 3.
+- **K = 6** leaves E-Amboseli (0.056), with negative correlation to E-Nairobi: the two share a component.
+- **K = 7** leaves no locality-level structure; every block mean is ≤ 0.003.
+- **K = 8–10** do not change the residuals at all, and their fits do not converge.
+
+So K = 7 is the most useful K here: the smallest K that explains the population structure, with nothing gained beyond it. This is read off one plot, needs no CV folds, and does not depend on how well small groups predict masked genotypes. A few single pairs of individuals (in B-Ethosha, N-Selous and E-Nairobi) keep higher correlations at every K ≥ 6. They are pairs, not localities, and more components do not remove them.
+
+## Conclusions and next steps
+
+**Choose K with evalAdmix, not CV.** There is no true K to find. Pick the smallest K whose converged fit leaves no structure in the evalAdmix residuals: K = 7 here. If CV is reported as well, it needs both fixes below.
+
+Both reasons have to be handled. The fits must be converged, and the score must not reward overconfident P from small groups. A converged full fit followed by warm-start folds is enough for the first. Multi-start folds are much more expensive and gave the same CV error here at K ≤ 7. The second needs a change to how CV scores predictions.
+
+- **Score with shrunk P.** Report CV error with a pseudo-count of 1 (Beta(1, 1)) as the main number, and the raw deviance beside it for comparison with ADMIXTURE.
+- **Use 10–20 folds.** They remove most of the masking effect; 50–100 add little and cost far more.
+- **Converge the full fit, then warm-start folds.** Random starts inside folds cost 5–50× more and changed no conclusion here.
+- **Guard against false convergence.** `--conv` alone accepted a local optimum at K = 6; combine it with several seeds or the split-merge search (`--search`).
+- **Not yet tested:** other data sets (larger groups, real data such as 1000 Genomes chr20), and whether a = 1 holds when group sizes differ.
+
+**Code and files.** admixer test build 0.2.13-cv, branch `cv` in `admixer_cv` (`src/cv.hpp`; options `--cv[=V]`, `--cv-mode=warm|multi|both`, `--cv-seed`). The pseudo-count scoring and sweep are not yet committed. Runs and plots are in `cv_test/`: `c5/` (`--conv 5`), `cvV/` (fold counts), `sweep/` (pseudo-counts), `adm_seeds/` (ADMIXTURE), with `cv_by_K.png`, `cv_by_folds.png` and `cv_pseudo.png`.
