@@ -49,20 +49,32 @@ struct CVScore {
   size_t n = 0;
   // breakdown by how extreme the prediction is: t = min(h, 1-h) < 1e-3, [1e-3, 1e-2), >= 1e-2
   double dev_bin[3] = {0, 0, 0};
+  double dev_shrunk = 0;  // deviance with P shrunk by a pseudo-count (Beta(a, a) posterior mean)
   size_t n_bin[3] = {0, 0, 0};
+  static constexpr int NA = 9;  // pseudo-count sweep
+  double dev_a[NA] = {0};
 };
+inline const double* cv_pseudo_counts() {
+  static const double a[CVScore::NA] = {0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10};
+  return a;
+}
 
 // Deviance and predictive log-likelihood of the entries of fold f (genotypes from the full data D), at x.
 inline CVScore cv_score(const Genotypes& D, const std::vector<int>& perm, const double* x, int K, int f,
-                        unsigned long seed, int V) {
+                        unsigned long seed, int V, double a = 0.5) {
   const size_t nP = (size_t)D.M * K;
   const double* Q = x + nP;
   const int n = D.ploidy();
+  std::vector<double> nk(K, 0.0);  // training alleles per component (missing data ignored)
+  for (int i = 0; i < D.N; i++)
+    for (int k = 0; k < K; k++) nk[k] += n * Q[(size_t)i * K + k] * (V - 1.0) / V;
   const double lchoose[3] = {0, n == 2 ? std::log(2.0) : 0, 0};
   CVScore s;
-  double dev = 0, ll = 0, d0 = 0, d1 = 0, d2 = 0;
+  double dev = 0, ll = 0, d0 = 0, d1 = 0, d2 = 0, dsh = 0;
   size_t cnt = 0, c0 = 0, c1 = 0, c2 = 0;
-#pragma omp parallel reduction(+ : dev, ll, cnt, d0, d1, d2, c0, c1, c2)
+  const double* av = cv_pseudo_counts();
+  double da[CVScore::NA] = {0};
+#pragma omp parallel reduction(+ : dev, ll, cnt, dsh, d0, d1, d2, c0, c1, c2, da[:CVScore::NA])
   {
     std::vector<uint8_t> g(D.N);
 #pragma omp for schedule(dynamic, 64)
@@ -80,6 +92,18 @@ inline CVScore cv_score(const Genotypes& D, const std::vector<int>& perm, const 
         if (gi > 0) de += gi * std::log(gi / mu);
         if (gi < n) de += (n - gi) * std::log((n - gi) / (n - mu));
         dev += de;
+        double hs = 0;
+        for (int k = 0; k < K; k++) hs += q[k] * (nk[k] * p[k] + a) / (nk[k] + 2 * a);
+        const double ms = n * hs;
+        if (gi > 0) dsh += gi * std::log(gi / ms);
+        if (gi < n) dsh += (n - gi) * std::log((n - gi) / (n - ms));
+        for (int u = 0; u < CVScore::NA; u++) {
+          double ha = 0;
+          for (int k = 0; k < K; k++) ha += q[k] * (nk[k] * p[k] + av[u]) / (nk[k] + 2 * av[u]);
+          const double ma = n * ha;
+          if (gi > 0) da[u] += gi * std::log(gi / ma);
+          if (gi < n) da[u] += (n - gi) * std::log((n - gi) / (n - ma));
+        }
         const double t = std::min(h, 1 - h);
         if (t < 1e-3) d0 += de, c0++;
         else if (t < 1e-2) d1 += de, c1++;
@@ -89,7 +113,8 @@ inline CVScore cv_score(const Genotypes& D, const std::vector<int>& perm, const 
       }
     }
   }
-  s.dev = dev, s.ll = ll, s.n = cnt;
+  s.dev = dev, s.ll = ll, s.n = cnt, s.dev_shrunk = dsh;
+  for (int u = 0; u < CVScore::NA; u++) s.dev_a[u] = da[u];
   s.dev_bin[0] = d0, s.dev_bin[1] = d1, s.dev_bin[2] = d2, s.n_bin[0] = c0, s.n_bin[1] = c1, s.n_bin[2] = c2;
   return s;
 }
@@ -122,7 +147,7 @@ inline void run_cv(const Genotypes& D, const std::vector<int>& perm, int K, doub
   if (!fp) throw std::runtime_error("cannot write " + fn);
   std::fprintf(fp, "fold\tstart\tseed\tloglik_train\tloglik_diff_fold_best\tmax_dQ_fold_best\tmax_dQ_full\titerations\t"
                    "seconds\tn_masked\tdeviance\tpred_loglik\tchosen\tn_h_lt_1e-3\tdev_h_lt_1e-3\tn_h_1e-3_1e-2\tdev_h_1e-3_1e-2\t"
-                   "n_h_ge_1e-2\tdev_h_ge_1e-2\n");
+                   "n_h_ge_1e-2\tdev_h_ge_1e-2\tdeviance_shrunkP\n");
   const QDistance d0;
   CVScore tot_warm, tot_multi;
   std::vector<double> fold_warm, fold_multi;
@@ -189,18 +214,20 @@ inline void run_cv(const Genotypes& D, const std::vector<int>& perm, int K, doub
       const R& r = rs[u];
       const bool chosen = (r.start == "warm") || u == best;
       if (r.start == "warm") {
-        tot_warm.dev += r.sc.dev, tot_warm.ll += r.sc.ll, tot_warm.n += r.sc.n;
+        tot_warm.dev += r.sc.dev, tot_warm.dev_shrunk += r.sc.dev_shrunk, tot_warm.ll += r.sc.ll, tot_warm.n += r.sc.n;
+        for (int a = 0; a < CVScore::NA; a++) tot_warm.dev_a[a] += r.sc.dev_a[a];
         fold_warm.push_back(r.sc.dev / r.sc.n);
       }
       if (u == best) {
-        tot_multi.dev += r.sc.dev, tot_multi.ll += r.sc.ll, tot_multi.n += r.sc.n;
+        tot_multi.dev += r.sc.dev, tot_multi.dev_shrunk += r.sc.dev_shrunk, tot_multi.ll += r.sc.ll, tot_multi.n += r.sc.n;
+        for (int a = 0; a < CVScore::NA; a++) tot_multi.dev_a[a] += r.sc.dev_a[a];
         fold_multi.push_back(r.sc.dev / r.sc.n);
       }
       const QDistance db = multi ? q_distance(r.x.data() + m.nP, rs[best].x.data() + m.nP, D.N, K) : d0;
-      std::fprintf(fp, "%d\t%s\t%lu\t%.6f\t%.6f\t%.6g\t%.6g\t%d\t%.2f\t%zu\t%.8f\t%.6f\t%d\t%zu\t%.4f\t%zu\t%.4f\t%zu\t%.4f\n", f + 1, r.start.c_str(),
+      std::fprintf(fp, "%d\t%s\t%lu\t%.6f\t%.6f\t%.6g\t%.6g\t%d\t%.2f\t%zu\t%.8f\t%.6f\t%d\t%zu\t%.4f\t%zu\t%.4f\t%zu\t%.4f\t%.8f\n", f + 1, r.start.c_str(),
                    r.seed, r.res.loglik, r.res.loglik - best_ll, db.max_abs, r.dfull.max_abs, r.res.iterations,
                    r.res.seconds, r.sc.n, r.sc.dev / r.sc.n, r.sc.ll, (int)chosen, r.sc.n_bin[0], r.sc.dev_bin[0],
-                   r.sc.n_bin[1], r.sc.dev_bin[1], r.sc.n_bin[2], r.sc.dev_bin[2]);
+                   r.sc.n_bin[1], r.sc.dev_bin[1], r.sc.n_bin[2], r.sc.dev_bin[2], r.sc.dev_shrunk / r.sc.n);
     }
     std::fflush(fp);
     if (warm)
@@ -228,10 +255,22 @@ inline void run_cv(const Genotypes& D, const std::vector<int>& perm, int K, doub
     return std::sqrt(s / (v.size() - 1) / v.size());
   };
   if (warm)
-    say("CV error (K=%d): %.6f (warm start; se over folds %.6f; predictive loglik per entry %.6f)\n", K,
-        tot_warm.dev / tot_warm.n, se(fold_warm), tot_warm.ll / tot_warm.n);
+    say("CV error (K=%d): %.6f (warm start; se over folds %.6f; predictive loglik per entry %.6f; with P shrunk by a pseudo-count 0.5: %.6f)\n", K,
+        tot_warm.dev / tot_warm.n, se(fold_warm), tot_warm.ll / tot_warm.n, tot_warm.dev_shrunk / tot_warm.n);
   if (multi)
     say("CV error (K=%d): %.6f (random starts, %d of %d folds converged; se over folds %.6f; predictive loglik per "
-        "entry %.6f)\n", K, tot_multi.dev / tot_multi.n, folds_conv, V, se(fold_multi), tot_multi.ll / tot_multi.n);
+        "entry %.6f; with P shrunk by a pseudo-count 0.5: %.6f)\n", K, tot_multi.dev / tot_multi.n, folds_conv, V, se(fold_multi),
+        tot_multi.ll / tot_multi.n, tot_multi.dev_shrunk / tot_multi.n);
+  auto sweep = [&](const CVScore& t, const char* what) {
+    std::string o;
+    char b[64];
+    for (int a = 0; a < CVScore::NA; a++) {
+      std::snprintf(b, sizeof b, " a=%g:%.6f", cv_pseudo_counts()[a], t.dev_a[a] / t.n);
+      o += b;
+    }
+    say("CV pseudo-count sweep (K=%d, %s):%s\n", K, what, o.c_str());
+  };
+  if (warm) sweep(tot_warm, "warm start");
+  if (multi) sweep(tot_multi, "random starts");
   say("CV table written to %s\n", fn.c_str());
 }
