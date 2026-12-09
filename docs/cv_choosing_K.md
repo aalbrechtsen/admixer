@@ -198,6 +198,10 @@ admixer --conv 5 -m 50 -s 1 on the full data (N = 73, M = 37,567). K = 2–7 con
 - **K = 7** leaves no locality-level structure; every block mean is ≤ 0.003.
 - **K = 8–10** do not change the residuals at all, and their fits do not converge.
 
+The admixture proportions of the same converged fits show where the residual structure comes from. Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, and K = 6 C-Luangwa. K = 7 separates E-Amboseli from E-Nairobi, which is the structure the K = 6 residuals still showed.
+
+![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
+
 So K = 7 is the most useful K here: the smallest K that explains the population structure, with nothing gained beyond it. This is read off one plot, needs no CV folds, and does not depend on how well small groups predict masked genotypes. A few single pairs of individuals (in B-Ethosha, N-Selous and E-Nairobi) keep higher correlations at every K ≥ 6. They are pairs, not localities, and more components do not remove them.
 
 ## Conclusions and next steps
