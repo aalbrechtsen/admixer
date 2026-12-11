@@ -156,13 +156,13 @@ With P shrunk by a pseudo-count of 1 (right panel; see the next section), every 
 
 With a pseudo-count a = 0.5–2, CV picks K = 6 at every fold count, and K = 7 is within 0.001–0.004 of it. Without shrinkage it picks K = 4; with too little (a ≤ 0.1) or too much (a = 10) it picks K = 4–5.
 
-![CV error by K for pseudo-counts 0.01 to 10 at each fold count, and the K with the lowest CV error](cv_choosing_K/cv_pseudo.png)
+![CV error by K for pseudo-counts 0.01 to 10 at each fold count, with ADMIXTURE CV (no shrinkage) as the dashed line, and the K with the lowest CV error](cv_choosing_K/cv_pseudo.png)
 
 admixer `--conv 5 -m 50` full fit, seed 1, warm-start folds, fold split `--cv-seed=1`. P is shrunk only when scoring the masked entries: p′ = (n_k·p + a)/(n_k + 2a).
 
 | Pseudo-count a | 5 folds | 10 folds | 20 folds | 50 folds | 100 folds |
 |---|---|---|---|---|---|
-| none | 4 | 4 | 4 | 4 | 4 |
+| ADMIXTURE CV | 4 | 4 | 4 | 4 | 4 |
 | 0.01 | 4 | 4 | 5 | 5 | 5 |
 | 0.05 | 4 | 5 | 5 | 5 | 5 |
 | 0.1 | 5 | 5 | 5 | 5 | 5 |
