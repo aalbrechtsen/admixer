@@ -4,12 +4,13 @@
 
 ## Summary
 
-Standard CV (as in ADMIXTURE: one random start, warm-start folds, raw deviance) is unreliable for choosing K, for two reasons:
+Standard CV (as in ADMIXTURE: one random start, warm-start folds, raw deviance) is unreliable for choosing K, for three reasons:
 
 1. **The fits do not reach the maximum at high K.** Single starts find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8, and the fold fits inherit this. At K = 7, non-converged fits give CV error 0.790–0.880 against 0.790 when converged, and every value at K ≥ 8 comes from non-converged fits.
-2. **The effective sample size is small at high K.** Each component is then fitted on only a few individuals (about 10 per locality here). Their allele frequencies hit the 1e−5 bound at SNPs where those individuals carry no copy of an allele, and masked genotypes at those SNPs dominate the deviance. Because of this, even fully converged folds put the CV minimum at K = 4.
+2. **Masking genotypes makes the estimates worse.** Each fold fit loses the masked genotypes: 20 % of the data with 5 folds. The fold estimates of P and Q are therefore worse than the full-data fit, and most so for components fitted on few individuals. This shows as a CV error that falls as the number of folds grows and less is masked: from 5 to 100 folds it drops by 0.022 at K = 4 and 0.080 at K = 7 (raw), and by 0.009 at K = 5 and 0.013 at K = 7 with P shrunk. Because the loss grows with K, 5-fold CV penalises high K for a reason that has nothing to do with the full-data fit.
+3. **The main reason: the effective sample size is small at high K.** Each component is then fitted on only a few individuals (about 10 per locality here). Their allele frequencies hit the 1e−5 bound at SNPs where those individuals carry no copy of an allele, and masked genotypes at those SNPs dominate the deviance. Because of this, even fully converged folds put the CV minimum at K = 4.
 
-Fixing reason 1 alone (converged fits) does not move the minimum. Fixing reason 2 as well, by shrinking P with a pseudo-count of 0.5–2 before scoring, moves it to K = 6, with K = 7 nearly tied.
+Fixing reason 1 alone (converged fits) does not move the minimum, and more folds (reason 2) only lower it. Fixing reason 3 as well, by shrinking P with a pseudo-count of 0.5–2 before scoring, moves it to K = 6, with K = 7 nearly tied.
 
 **evalAdmix is a better alternative.** There is no true K, only more or less useful ones. evalAdmix's correlation of residuals shows what structure each K leaves unexplained. Here K = 7 is the smallest K that leaves none, and K = 8–10 add nothing. This needs one converged fit per K and no folds, and admixer computes it by default.
 
@@ -103,7 +104,7 @@ The wildebeest K = 6 case above is not a one-off. In a reindeer subset (N = 96 f
 
 - **Where fits converge easily (K = 2, 4–8), every start reaches the same solution** and gets the same CV error. CV picks K = 5 for every run.
 - **Where they do not (K ≥ 10), the better the full-data fit, the higher the CV error.** At K = 12 the `--search` fit gives 0.647, while single starts 20,000–64,000 log-likelihood units below it give 0.559–0.606. At K = 11 it is 0.566 against 0.516–0.553.
-- So failing to converge does not inflate the CV error at high K; here it lowers it. Reaching the global maximum fits a few individuals more closely, which makes the allele frequencies more overconfident for the held-out genotypes (the second reason, below).
+- So failing to converge does not inflate the CV error at high K; here it lowers it. Reaching the global maximum fits a few individuals more closely, which makes the allele frequencies more overconfident for the held-out genotypes (the effective sample size, below).
 - In this data set the choice of K is the same either way, because the CV minimum (K = 5) sits at a K that converges easily. More data sets are in [CV.md](CV.md).
 
 ## Why CV penalises K = 7: overconfident allele frequencies
@@ -131,7 +132,7 @@ So the CV minimum at K = 3–4 is a property of the deviance score on small grou
 
 More folds lower the CV error, most at high K, but raw CV still picks K = 4 at every fold count. Going from 5 to 100 folds lowers K = 4 by 0.022 and K = 7 by 0.080. Beyond 50 folds the values barely change.
 
-![CV error by K for 5, 10, 20, 50 and 100 folds, raw and with P shrunk by a pseudo-count of 0.5](cv_choosing_K/cv_by_folds.png)
+![CV error by K for 5, 10, 20, 50 and 100 folds: raw (left, random-start folds) and with P shrunk by a pseudo-count of 1 (right, warm-start folds)](cv_choosing_K/cv_by_folds.png)
 
 admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5–50 random starts per fold, one fold split (`--cv-seed=1`). Every fold converged for K ≤ 7 at every fold count.
 
@@ -148,6 +149,8 @@ admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5
 † warm-start folds from the pseudo-count runs; the random-start runs at these settings were stopped (100 folds) or had not finished (50 folds).
 
 The gap between K = 4 and K = 5 shrinks from 0.025 to 0.007, so with many folds the CV curve is nearly flat from K = 3 to 5. K = 7 stays 0.056 above the minimum. The cost per fold also grows with V: 100-fold CV at K = 8 with random starts would take about 6 hours on 2 threads.
+
+With P shrunk by a pseudo-count of 1 (right panel; see the next section), every fold count picks K = 6, with K = 7 only 0.0012 (100 folds) to 0.0028 (5 folds) above it. More folds still lower the CV error (by 0.009 at K = 5 and 0.013 at K = 7 from 5 to 100 folds), but with P shrunk the choice of K no longer depends on the fold count.
 
 ## Shrinking P before predicting
 
@@ -173,6 +176,10 @@ admixer `--conv 5 -m 50` full fit, seed 1, warm-start folds, fold split `--cv-se
 K with the lowest CV error for each pseudo-count and fold count.
 
 **The best pseudo-count is a = 1** (a Beta(1, 1) prior): it gives the lowest CV error at K = 5–7 for every fold count (a = 2 is within 0.001). At 100 folds it scores K = 5 / 6 / 7 at 0.6258 / 0.6209 / 0.6221; at 5 folds, 0.6350 / 0.6322 / 0.6350. So K = 6 and 7 are nearly tied and both clearly beat K = 3–4 (0.639–0.660), in line with evalAdmix's support for K = 7.
+
+**What a pseudo-count of 1 means.** In p′ = (n_k·p + a)/(n_k + 2a), n_k is the number of training allele copies assigned to component k (2·Σᵢ q_ik, times (V−1)/V for the share of genotypes left in the training set). n_k·p is then the count of the counted allele in component k. With a = 1 the numerator gains one copy of that allele and the denominator two copies. That is exactly one extra individual per component, with Q fixed at 100 % in that component, who is heterozygous at every site. It is also the EM update for P with Q held fixed when that individual is added. As a prior it is Beta(1, 1), uniform on each allele frequency; a = 0.5 (Jeffreys) is half such a heterozygote.
+
+The extra individual is added only when predicting the masked genotypes; the fit itself is not redone, so the other individuals' Q and P do not adjust to it. Its weight depends on the cluster size. For C-Luangwa (3 individuals, about 5 training allele copies) one heterozygote moves the allele frequencies a lot. For W-Serengeti (28 individuals) it barely matters. That is why shrinkage helps most at the K where small localities get their own component.
 
 Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves the minimum back down.
 
@@ -217,9 +224,9 @@ So K = 7 is the most useful K here: the smallest K that explains the population 
 
 ## Conclusions and next steps
 
-**Choose K with evalAdmix, not CV.** There is no true K to find. Pick the smallest K whose converged fit leaves no structure in the evalAdmix residuals: K = 7 here. If CV is reported as well, it needs both fixes below.
+**Choose K with evalAdmix, not CV.** There is no true K to find. Pick the smallest K whose converged fit leaves no structure in the evalAdmix residuals: K = 7 here. If CV is reported as well, it needs the fixes below.
 
-Both reasons have to be handled. The fits must be converged, and the score must not reward overconfident P from small groups. A converged full fit followed by warm-start folds is enough for the first. Multi-start folds are much more expensive and gave the same CV error here at K ≤ 7. The second needs a change to how CV scores predictions.
+All three reasons have to be handled. The fits must be converged, the fold fits must not lose too much data, and the score must not reward overconfident P from small groups. A converged full fit followed by warm-start folds is enough for the first. Multi-start folds are much more expensive and gave the same CV error here at K ≤ 7. The second needs more folds, so that each fold fit loses less data. The third, the main one, needs a change to how CV scores predictions.
 
 - **Score with shrunk P.** Report CV error with a pseudo-count of 1 (Beta(1, 1)) as the main number, and the raw deviance beside it for comparison with ADMIXTURE.
 - **Use 10–20 folds.** They remove most of the masking effect; 50–100 add little and cost far more.
