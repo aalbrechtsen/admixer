@@ -95,6 +95,17 @@ Median CV error over seeds (range in brackets). ADMIXTURE and admixer single sta
 - **At K = 7 all converged fits give 0.790.** Non-converged single starts give 0.790–0.880, i.e. higher, which supports the original hypothesis for this K, but the converged value is still far above K = 3–4.
 - **K ≥ 8 values come from non-converged fits** in every method; they rise steeply and do not affect the choice of K.
 
+### The global maximum gives a higher CV error than a local optimum
+
+The wildebeest K = 6 case above is not a one-off. In a reindeer subset (N = 96 from 12 localities of 2–19 individuals, M = 107,002 SNPs) I ran 5-fold CV with warm-start folds for K = 2–12. Each K got 10 single random starts (admixer's default, equivalent to `--svd 0` and to ADMIXTURE) and one split-merge search (`--search`), which finds the best fit. All runs used the same fold split, so the only difference between runs is which full-data solution the folds start from.
+
+![Left: CV error by K for 10 single random starts and the --search fit, reindeer N = 96, M = 107k. Right: for K = 9–12, CV error against how far each fit's log likelihood is below the best found.](cv_choosing_K/globalmax_cv.png)
+
+- **Where fits converge easily (K = 2, 4–8), every start reaches the same solution** and gets the same CV error. CV picks K = 5 for every run.
+- **Where they do not (K ≥ 10), the better the full-data fit, the higher the CV error.** At K = 12 the `--search` fit gives 0.647, while single starts 20,000–64,000 log-likelihood units below it give 0.559–0.606. At K = 11 it is 0.566 against 0.516–0.553.
+- So failing to converge does not inflate the CV error at high K; here it lowers it. Reaching the global maximum fits a few individuals more closely, which makes the allele frequencies more overconfident for the held-out genotypes (the second reason, below).
+- In this data set the choice of K is the same either way, because the CV minimum (K = 5) sits at a K that converges easily. More data sets are in [CV.md](CV.md).
+
 ## Why CV penalises K = 7: overconfident allele frequencies
 
 The rise in CV error above K = 4 comes almost entirely from a small set of masked entries whose predicted allele frequency h = Σ_k q_ik·p_jk is within 0.001 of 0 or 1. On all other entries the error keeps falling up to K = 6–7.
@@ -169,7 +180,11 @@ Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves 
 
 There is no true K. The admixture model is a simplification of the population history, and each K is a different summary of the data. The question is not which K is true but which is useful. A practical answer is the smallest K whose fit leaves no structure unexplained.
 
-evalAdmix tests this directly. It correlates the residuals (observed genotype minus the genotype predicted from Q and P) between every pair of individuals. If the model fits, the residuals are uncorrelated. Structure the model misses shows up as positive correlation within a group, and negative correlation between groups that share a component they should not. admixer writes these correlations by default (`NAME.K.corres.txt`, 0.1 s here), so this costs nothing beyond the fits.
+Start with the admixture proportions of the converged fits. Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, K = 6 C-Luangwa, and K = 7 separates E-Amboseli from E-Nairobi. **At K = 7 every one of the 7 localities has its own cluster**: each locality's mean proportion of its own component is 0.95–1.00. K = 7 therefore fits the sampling design, and the question is whether it leaves anything unexplained.
+
+![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
+
+evalAdmix answers that. It correlates the residuals (observed genotype minus the genotype predicted from Q and P) between every pair of individuals. If the model fits, the residuals are uncorrelated. Structure the model misses shows up as positive correlation within a group, and negative correlation between groups that share a component they should not. admixer writes these correlations by default (`NAME.K.corres.txt`, 0.1 s here), so this costs nothing beyond the fits.
 
 For each K we averaged the residual correlations within each locality and between each pair of localities, and took the largest absolute mean:
 
@@ -197,10 +212,6 @@ admixer --conv 5 -m 50 -s 1 on the full data (N = 73, M = 37,567). K = 2–7 con
 - **K = 6** leaves E-Amboseli (0.056), with negative correlation to E-Nairobi: the two share a component.
 - **K = 7** leaves no locality-level structure; every block mean is ≤ 0.003.
 - **K = 8–10** do not change the residuals at all, and their fits do not converge.
-
-The admixture proportions of the same converged fits show where the residual structure comes from. Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, and K = 6 C-Luangwa. K = 7 separates E-Amboseli from E-Nairobi, which is the structure the K = 6 residuals still showed.
-
-![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
 
 So K = 7 is the most useful K here: the smallest K that explains the population structure, with nothing gained beyond it. This is read off one plot, needs no CV folds, and does not depend on how well small groups predict masked genotypes. A few single pairs of individuals (in B-Ethosha, N-Selous and E-Nairobi) keep higher correlations at every K ≥ 6. They are pairs, not localities, and more components do not remove them.
 
