@@ -53,14 +53,20 @@ Before looking at CV, look at the admixture proportions of the converged fits (`
 
 Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 about half do, and at K ≥ 8 none of 10 do. ADMIXTURE and admixer behave the same.
 
+![Log likelihood landscape with two local optima and one global maximum. Random starts climb to the nearest peak; --conv can agree on a local peak; the split-merge search (--search) jumps from a local peak to the global one.](cv_choosing_K/local_global.png)
+
 | K | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 |---|---|---|---|---|---|---|---|---|---|
 | admixer single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 5 | 5 | 0 | 0 | 0 |
 | ADMIXTURE single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 3 | 5 | 0 | 0 | 0 |
+| admixer `--conv 5 -m 50` at the best solution (of 3 seeds) | 3 | 3 | 3 | 3 | 1 | 3 | 0 | 0 | 1 |
+| admixer `--search` at the best solution (of 10) | 10 | 10 | 10 | 10 | 10 | 10 | 2 | 3 | 0 |
 
 **K = 2–5 and K = 7 converge correctly** with `--conv 3` and `--conv 5` for all three seeds (1, 101, 201). The K = 7 solution equals the README example.
 
 **K ≥ 8 never converges.** With `--conv 5 -m 50`, every seed ended with “1 of 50 runs agree” at K = 8, 9 and 10: each start lands on a different solution.
+
+**`--search` finds the global maximum for K ≤ 7.** EM only climbs, so each start ends on the nearest peak. admixer `--search` (split-merge: merge two components, split another, from a random start) jumps between peaks. With 10 seeds per K it reached the best solution in every seed for K = 2–7, including K = 6, where single starts reached it in 3–5 of 10 and `--conv 5` in 1 of 3 seeds (the other two agreed on a local optimum 17,345 log L units below the best). The cost is similar to `--conv`: 1–14 standard runs per fit (median 9–10 at K = 4–7) against 5–9 for `--conv 5`. At K ≥ 8 no method finds the same solution twice; `--search` found the best solution seen at K = 8 and 9 (2 and 3 of 10 seeds). The best solution is the highest log L over all runs of every method (single starts, `--conv`, `--search`); a run is at it when max |ΔQ| < 0.01 after matching components.
 
 **Inside CV folds** (random starts per fold, `--conv 5 -m 50`, 5 folds × 3 seeds) the starts needed per fold were:
 
