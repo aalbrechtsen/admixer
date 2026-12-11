@@ -69,14 +69,14 @@ Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 a
 |---|---|---|---|---|---|---|---|---|---|
 | admixer single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 5 | 5 | 0 | 0 | 0 |
 | ADMIXTURE single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 3 | 5 | 0 | 0 | 0 |
-| admixer `--conv 5 -m 50` at the best solution (of 3 seeds) | 3 | 3 | 3 | 3 | 1 | 3 | 0 | 0 | 1 |
+| admixer `--conv 5 -m 50` at the best solution (of 10 seeds) | 10 | 10 | 10 | 10 | 7 | 10 | 2 | 0 | 1 |
 | admixer `--search` at the best solution (of 10) | 10 | 10 | 10 | 10 | 10 | 10 | 2 | 3 | 0 |
 
-**K = 2–5 and K = 7 converge correctly** with `--conv 3` and `--conv 5` for all three seeds (1, 101, 201). The K = 7 solution equals the README example.
+**K = 2–5 and K = 7 converge correctly** with `--conv 3` and `--conv 5` for every seed (`--conv 3`: seeds 1, 101, 201; `--conv 5`: 10 seeds, 1, 101, …, 901). The K = 7 solution equals the README example.
 
 **K ≥ 8 never converges.** With `--conv 5 -m 50`, every seed ended with “1 of 50 runs agree” at K = 8, 9 and 10: each start lands on a different solution.
 
-**`--search` finds the global maximum for K ≤ 7.** EM only climbs, so each start ends on the nearest peak. admixer `--search` (split-merge: merge two components, split another, from a random start) jumps between peaks. With 10 seeds per K it reached the best solution in every seed for K = 2–7, including K = 6, where single starts reached it in 3–5 of 10 and `--conv 5` in 1 of 3 seeds (the other two agreed on a local optimum 17,345 log L units below the best). The cost is similar to `--conv`: 1–14 standard runs per fit (mean 9–10 at K = 4–7) against 5–9 for `--conv 5`. At K ≥ 8 no method finds the same solution twice; `--search` found the best solution seen at K = 8 and 9 (2 and 3 of 10 seeds). The best solution is the highest log L over all runs of every method (single starts, `--conv`, `--search`); a run is at it when max |ΔQ| < 0.01 after matching components.
+**`--search` finds the global maximum for K ≤ 7.** EM only climbs, so each start ends on the nearest peak. admixer `--search` (split-merge: merge two components, split another, from a random start) jumps between peaks. With 10 seeds per K it reached the best solution in every seed for K = 2–7, including K = 6, where single starts reached it in 3–5 of 10 and `--conv 5` in 7 of 10 seeds (the other three agreed on a local optimum 17,345 log L units below the best). The cost is similar to `--conv`: 1–14 standard runs per fit (mean 9–10 at K = 4–7) against 5–21 for `--conv 5`. At K ≥ 8 no method finds the same solution twice; the best fits seen came from `--search` (K = 8 and 9; 2 and 3 of 10 seeds) and `--conv` (K = 8 and 10). The best solution is the highest log L over all runs of every method (single starts, `--conv`, `--search`); a run is at it when max |ΔQ| < 0.01 after matching components.
 
 **Inside CV folds** (random starts per fold, `--conv 5 -m 50`, 5 folds × 3 seeds) the starts needed per fold were:
 
@@ -93,21 +93,21 @@ Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 a
 
 All methods put the CV minimum at K = 3–4 (CV error 0.676), whether or not the fold fits converge. Converged random-start folds do not give a lower CV error than ADMIXTURE's single warm-start folds; at K = 2–5 they give the same value to 3 decimals.
 
-![CV error by K for ADMIXTURE and three admixer CV methods, 5 folds; marker shows convergence](cv_choosing_K/cv_by_K.png)
+![Boxplots of CV error by K, 5 folds: ADMIXTURE (10 seeds) and admixer --conv 5 -m 50 with warm-start or random-start folds (10 seeds each). Dots are seeds: in the method colour when converged (full fit at the best solution; random-start folds also need all 5 folds converged), yellow when not.](cv_choosing_K/cv_by_K_box.png)
 
-Median CV error over seeds (range in brackets). ADMIXTURE and admixer single start: 10 seeds each. admixer `--conv 5 -m 50`: seeds 1, 101, 201.
+Median CV error over seeds (range in brackets). ADMIXTURE and admixer single start: 10 seeds each. admixer `--conv 5 -m 50`: 10 seeds (1, 101, …, 901).
 
-| K | ADMIXTURE (1 seed per CV) | admixer, 1 start, warm folds | admixer `--conv 5`, warm folds | admixer `--conv 5`, 5–50 random starts per fold |
+| K | ADMIXTURE (1 seed per CV) | admixer, 1 start, warm folds | admixer --conv 5, warm folds | admixer --conv 5, 5–50 random starts per fold |
 |---|---|---|---|---|
 | 2 | 0.712 | 0.712 | 0.712 | 0.712 |
 | 3 | 0.676 | 0.676 | 0.676 | 0.676 |
 | 4 | 0.676 (0.674–0.697) | 0.676 (0.676–0.702) | 0.676 | 0.676 |
 | 5 | 0.697 (0.693–0.701) | 0.701 | 0.701 | 0.701 |
-| 6 | 0.767 (0.709–0.805) | 0.746 (0.723–0.770) | 0.723 (0.723–0.770) | 0.761 (0.760–0.770) |
+| 6 | 0.767 (0.709–0.805) | 0.746 (0.723–0.770) | 0.770 (0.723–0.770) | 0.761 (0.741–0.770) |
 | 7 | 0.785 (0.774–0.874) | 0.794 (0.790–0.880) | 0.790 | 0.790 |
-| 8 | 0.867 (0.830–0.890) | 0.888 (0.863–0.917) | 0.902 (0.888–0.902) | 0.882 (0.870–0.885) |
-| 9 | 0.972 (0.910–0.982) | 0.983 (0.968–0.992) | 0.952 (0.951–0.952) | 0.982 (0.981–0.984) |
-| 10 | 1.046 (0.959–1.071) | 1.083 (1.034–1.105) | 1.075 (1.064–1.076) | 1.087 (1.087–1.100) |
+| 8 | 0.867 (0.830–0.890) | 0.888 (0.863–0.917) | 0.895 (0.888–0.911) | 0.872 (0.870–0.886) |
+| 9 | 0.972 (0.910–0.982) | 0.983 (0.968–0.992) | 0.988 (0.951–1.005) | 0.984 (0.981–0.996) |
+| 10 | 1.046 (0.959–1.071) | 1.083 (1.034–1.105) | 1.073 (1.050–1.112) | 1.095 (1.085–1.100) |
 
 - **ADMIXTURE's spread comes from two sources:** the fold split changes with its seed, and its full fit lands on different optima. admixer keeps one fold split, so its spread is only the optimum.
 - **At K = 6 a non-converged fit can score better.** The local optimum (log L −2,956,299) gives CV 0.723 with warm folds; the global maximum gives 0.770. Why the worse fit predicts better was not examined.
