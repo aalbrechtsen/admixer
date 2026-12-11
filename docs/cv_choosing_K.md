@@ -134,7 +134,7 @@ So the CV minimum at K = 3–4 is a property of the deviance score on small grou
 
 More folds lower the CV error, most at high K, but raw CV still picks K = 4 at every fold count. Going from 5 to 100 folds lowers K = 4 by 0.022 and K = 7 by 0.080. Beyond 50 folds the values barely change.
 
-![CV error by K for 5, 10, 20, 50 and 100 folds: raw (left, random-start folds) and with P shrunk by a pseudo-count of 1 (right, warm-start folds)](cv_choosing_K/cv_by_folds.png)
+![ADMIXTURE CV error (raw P) by K for 5, 10, 20, 50 and 100 folds, random-start folds](cv_choosing_K/cv_by_folds.png)
 
 admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5–50 random starts per fold, one fold split (`--cv-seed=1`). Every fold converged for K ≤ 7 at every fold count.
 
@@ -152,9 +152,23 @@ admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5
 
 The gap between K = 4 and K = 5 shrinks from 0.025 to 0.007, so with many folds the CV curve is nearly flat from K = 3 to 5. K = 7 stays 0.056 above the minimum. The cost per fold also grows with V: 100-fold CV at K = 8 with random starts would take about 6 hours on 2 threads.
 
-With P shrunk by a pseudo-count of 1 (right panel; see the next section), every fold count picks K = 6, with K = 7 only 0.0012 (100 folds) to 0.0028 (5 folds) above it. More folds still lower the CV error (by 0.009 at K = 5 and 0.013 at K = 7 from 5 to 100 folds), but with P shrunk the choice of K no longer depends on the fold count.
+## Pseudo-count: the fitted P are overfitted
 
-## Shrinking P before predicting
+**Shrinking P lowers the CV error at every K, and by far the most at high K. This shows that the fitted P are severely overfitted.** With 5 folds the CV error drops from 0.676 to 0.646 at K = 4 and from 0.790 to 0.635 at K = 7; with 100 folds from 0.654 to 0.639 at K = 4 and from 0.710 to 0.622 at K = 7. A prediction that improves when the estimated allele frequencies are pulled away from their fitted values is overfitted: the P estimated from the training genotypes are too extreme for genotypes the fit has not seen. The overfitting grows with K because each component is fitted on fewer individuals. Raw CV therefore penalises high K for overfitting P, not for adding a component the data do not support. This is the main reason standard CV misses K = 7.
+
+![ADMIXTURE CV (raw P) and CV with P shrunk by a pseudo-count of 1, by K, for 5 and 100 folds. The shaded gap is the overfitting.](cv_choosing_K/cv_overfit.png)
+
+### How a pseudo-count of 1 works
+
+**What a pseudo-count of 1 means.** In p′ = (n_k·p + a)/(n_k + 2a), n_k is the number of training allele copies assigned to component k (2·Σᵢ q_ik, times (V−1)/V for the share of genotypes left in the training set). n_k·p is then the count of the counted allele in component k. With a = 1 the numerator gains one copy of that allele and the denominator two copies. That is exactly one extra individual per component, with Q fixed at 100 % in that component, who is heterozygous at every site. It is also the EM update for P with Q held fixed when that individual is added. As a prior it is Beta(1, 1), uniform on each allele frequency; a = 0.5 (Jeffreys) is half such a heterozygote.
+
+![How a pseudo-count of 1 works. A: one SNP in C-Luangwa where no training copy carries allele A; adding one unadmixed heterozygote moves p from the 1e-5 bound to 0.14. B: the frequency used for an unseen allele against the number of training allele copies in the component. C: deviance of a masked genotype with raw and shrunk P.](cv_choosing_K/pseudo_demo.png)
+
+The figure follows one SNP in C-Luangwa (3 individuals, about 5.2 training allele copies) where none of the training copies carry allele A, and one individual's masked genotype is a heterozygote. The fit puts that component's frequency of A at the 10⁻⁵ bound, so the masked heterozygote is predicted with probability 0.00002 and costs 20.3 deviance units. Adding one unadmixed heterozygote gives p′ = 1/7.2 = 0.14, the probability of the heterozygote becomes 0.24, and its deviance drops to 1.5. The price is small: a masked homozygote for the common allele, which raw P predicts perfectly, now costs 0.60 instead of 0. In W-Serengeti (28 individuals, 45 training copies) the same added heterozygote only moves the frequency to 0.02 and changes little. A few such SNPs in small components dominate the raw CV error, which is why shrinking helps most at the K where small localities get their own component.
+
+The extra individual is added only when predicting the masked genotypes; the fit itself is not redone, so the other individuals' Q and P do not adjust to it. Its weight depends on the cluster size. For C-Luangwa (3 individuals, about 5 training allele copies) one heterozygote moves the allele frequencies a lot. For W-Serengeti (28 individuals) it barely matters. That is why shrinkage helps most at the K where small localities get their own component.
+
+### Choosing the pseudo-count
 
 With a pseudo-count a = 0.5–2, CV picks K = 6 at every fold count, and K = 7 is within 0.001–0.004 of it. Without shrinkage it picks K = 4; with too little (a ≤ 0.1) or too much (a = 10) it picks K = 4–5.
 
@@ -179,9 +193,7 @@ K with the lowest CV error for each pseudo-count and fold count.
 
 **The best pseudo-count is a = 1** (a Beta(1, 1) prior): it gives the lowest CV error at K = 5–7 for every fold count (a = 2 is within 0.001). At 100 folds it scores K = 5 / 6 / 7 at 0.6258 / 0.6209 / 0.6221; at 5 folds, 0.6350 / 0.6322 / 0.6350. So K = 6 and 7 are nearly tied and both clearly beat K = 3–4 (0.639–0.660), in line with evalAdmix's support for K = 7.
 
-**What a pseudo-count of 1 means.** In p′ = (n_k·p + a)/(n_k + 2a), n_k is the number of training allele copies assigned to component k (2·Σᵢ q_ik, times (V−1)/V for the share of genotypes left in the training set). n_k·p is then the count of the counted allele in component k. With a = 1 the numerator gains one copy of that allele and the denominator two copies. That is exactly one extra individual per component, with Q fixed at 100 % in that component, who is heterozygous at every site. It is also the EM update for P with Q held fixed when that individual is added. As a prior it is Beta(1, 1), uniform on each allele frequency; a = 0.5 (Jeffreys) is half such a heterozygote.
-
-The extra individual is added only when predicting the masked genotypes; the fit itself is not redone, so the other individuals' Q and P do not adjust to it. Its weight depends on the cluster size. For C-Luangwa (3 individuals, about 5 training allele copies) one heterozygote moves the allele frequencies a lot. For W-Serengeti (28 individuals) it barely matters. That is why shrinkage helps most at the K where small localities get their own component.
+With a pseudo-count of 1, every fold count from 5 to 100 picks K = 6, with K = 7 only 0.0012 (100 folds) to 0.0028 (5 folds) above it. More folds still lower the CV error (by 0.009 at K = 5 and 0.013 at K = 7 from 5 to 100 folds), but with P shrunk the choice of K no longer depends on the fold count.
 
 Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves the minimum back down.
 
