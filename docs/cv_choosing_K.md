@@ -43,13 +43,23 @@ All runs use the blue wildebeest data from Liu et al. (2024), *Introgression and
 
 **P shrinkage.** For prediction only, each fold's P is shrunk by a pseudo-count a: p′ = (n_k·p + a)/(n_k + 2a), where n_k = training alleles assigned to component k (Σ_i 2·q_ik over training individuals). The fit itself is unchanged.
 
+## How ADMIXTURE CV works
+
+ADMIXTURE CV (`--cv=5`) fits the full data from one random start and splits the observed genotypes into 5 random folds. For each fold it sets that fold's genotypes to missing, refits Q and P starting from the full fit, and predicts each masked genotype from h = Σ_k q_ik·p_kj. The CV error is the mean binomial deviance of the masked genotypes, and the K with the lowest CV error is chosen. One overconfident prediction (h = 0.00001 for a heterozygote) costs 10.1, so a few such genotypes can dominate the average.
+
+![How ADMIXTURE CV works, on toy data (10 individuals, 14 SNPs): 1 fit all the data from one random start; 2 split the observed genotypes into 5 random folds; 3 set one fold to missing and refit Q and P starting from the full fit; 4 predict each masked genotype from h = Σ_k q_ik p_kj, score it with the binomial deviance, and average over all masked genotypes. An overconfident prediction (h = 0.00001 for a heterozygote) costs 10.1.](cv_choosing_K/admixture_cv_schematic.png)
+
 ## Admixture proportions: K = 7 clusters individuals by locality
 
 Before looking at CV, look at the admixture proportions of the converged fits (`admixer --conv 5 -m 50 -s 1`, K = 2–7). Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, K = 6 C-Luangwa, and K = 7 separates E-Amboseli from E-Nairobi. **At K = 7 every individual is clustered with its own locality**: each of the 7 localities has its own component, and each locality's mean proportion of that component is 0.95–1.00. **K = 7 is therefore the best K for these data.** The rest of this report shows why standard CV does not find it, and how evalAdmix confirms it.
 
 ![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
 
-## Convergence of the full-data fit
+## Issue 1: the fits do not reach the maximum
+
+At high K a single random start often stops at a local optimum, so ADMIXTURE CV scores a different fit for each seed. Converging the fits removes this spread but does not move the CV minimum.
+
+### Convergence of the full-data fit
 
 Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 about half do, and at K ≥ 8 none of 10 do. ADMIXTURE and admixer behave the same.
 
@@ -79,7 +89,7 @@ Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 a
 | 8 | 23–50 | 9 of 15 |
 | 9–10 | 50 | 0 of 15 |
 
-## CV error by K: ADMIXTURE vs admixer (5 folds)
+### CV error by K: ADMIXTURE vs admixer (5 folds)
 
 All methods put the CV minimum at K = 3–4 (CV error 0.676), whether or not the fold fits converge. Converged random-start folds do not give a lower CV error than ADMIXTURE's single warm-start folds; at K = 2–5 they give the same value to 3 decimals.
 
@@ -104,7 +114,7 @@ Median CV error over seeds (range in brackets). ADMIXTURE and admixer single sta
 - **At K = 7 all converged fits give 0.790.** Non-converged single starts give 0.790–0.880, i.e. higher, which supports the original hypothesis for this K, but the converged value is still far above K = 3–4.
 - **K ≥ 8 values come from non-converged fits** in every method; they rise steeply and do not affect the choice of K.
 
-### The global maximum gives a higher CV error than a local optimum
+#### The global maximum gives a higher CV error than a local optimum
 
 The wildebeest K = 6 case above is not a one-off. In a reindeer subset (N = 96 from 12 localities of 2–19 individuals, M = 107,002 SNPs) I ran 5-fold CV with warm-start folds for K = 2–12. Each K got 10 single random starts (admixer's default, equivalent to `--svd 0` and to ADMIXTURE) and one split-merge search (`--search`), which finds the best fit. All runs used the same fold split, so the only difference between runs is which full-data solution the folds start from.
 
@@ -115,28 +125,11 @@ The wildebeest K = 6 case above is not a one-off. In a reindeer subset (N = 96 f
 - So failing to converge does not inflate the CV error at high K; here it lowers it. Reaching the global maximum fits a few individuals more closely, which makes the allele frequencies more overconfident for the held-out genotypes (the effective sample size, below).
 - In this data set the choice of K is the same either way, because the CV minimum (K = 5) sits at a K that converges easily. More data sets are in [CV.md](CV.md).
 
-## Why CV penalises K = 7: overconfident allele frequencies
+## Issue 2: masking makes the fold fits worse
 
-The rise in CV error above K = 4 comes almost entirely from a small set of masked entries whose predicted allele frequency h = Σ_k q_ik·p_jk is within 0.001 of 0 or 1. On all other entries the error keeps falling up to K = 6–7.
+Each fold is fitted without its masked genotypes (20 % of the data with 5 folds), so the fold fits are worse than the full fit, and more so at high K. More folds reduce this loss, but CV still picks K = 4.
 
-With 7 localities of about 10 individuals, components at K ≥ 5 are each fitted on a few individuals. Their P estimates hit the bound (1e−5) at any SNP where the training individuals happen to carry no copy of an allele. A masked genotype that carries it then costs a very large deviance. The share of such extreme predictions grows with K, and so does their cost.
-
-| K | CV error | masked entries with min(h, 1−h) < 0.001 | their contribution to CV error | contribution of all other entries |
-|---|---|---|---|---|
-| 2 | 0.712 | 1.0% | 0.002 | 0.710 |
-| 3 | 0.677 | 3.1% | 0.019 | 0.658 |
-| 4 | 0.676 | 5.0% | 0.035 | 0.640 |
-| 5 | 0.701 | 7.2% | 0.081 | 0.620 |
-| 6 | 0.770 | 9.7% | 0.170 | 0.600 |
-| 7 | 0.790 | 11.4% | 0.192 | 0.598 |
-| 8 | 0.888 | 13.0% | 0.296 | 0.592 |
-| 10 | 1.064 | 16.0% | 0.485 | 0.579 |
-
-admixer 5-fold CV, `--conv 3` full fit (seed 1, global maximum for K ≤ 7), warm-start folds. Contributions sum to the CV error (entries with h within 0.001–0.01 of the bounds add ≤ 0.002).
-
-So the CV minimum at K = 3–4 is a property of the deviance score on small groups, not of the fits. The fix tested here is to shrink P towards 0.5 before predicting (sections below). Their cost shrinks as fewer genotypes are masked per fold (more folds) and as the pseudo-count grows.
-
-## Number of folds: 5 to 100
+### Number of folds: 5 to 100
 
 More folds lower the CV error, most at high K, but raw CV still picks K = 4 at every fold count. Going from 5 to 100 folds lowers K = 4 by 0.022 and K = 7 by 0.080. Beyond 50 folds the values barely change.
 
@@ -158,13 +151,38 @@ admixer `--cv=V --conv 5 -m 50`, seed 1 (the global maximum at every K ≤ 7), 5
 
 The gap between K = 4 and K = 5 shrinks from 0.025 to 0.007, so with many folds the CV curve is nearly flat from K = 3 to 5. K = 7 stays 0.056 above the minimum. The cost per fold also grows with V: 100-fold CV at K = 8 with random starts would take about 6 hours on 2 threads.
 
-## Pseudo-count: the fitted P are overfitted
+## Issue 3 (main reason): small effective sample size
+
+At high K each component is fitted on a few individuals, so the fitted allele frequencies P are overfitted. A few masked genotypes at the 10⁻⁵ bound dominate the CV error. Shrinking P shows the overfitting directly, and adding SNPs does not remove it.
+
+### Why CV penalises K = 7: overconfident allele frequencies
+
+The rise in CV error above K = 4 comes almost entirely from a small set of masked entries whose predicted allele frequency h = Σ_k q_ik·p_jk is within 0.001 of 0 or 1. On all other entries the error keeps falling up to K = 6–7.
+
+With 7 localities of about 10 individuals, components at K ≥ 5 are each fitted on a few individuals. Their P estimates hit the bound (1e−5) at any SNP where the training individuals happen to carry no copy of an allele. A masked genotype that carries it then costs a very large deviance. The share of such extreme predictions grows with K, and so does their cost.
+
+| K | CV error | masked entries with min(h, 1−h) < 0.001 | their contribution to CV error | contribution of all other entries |
+|---|---|---|---|---|
+| 2 | 0.712 | 1.0% | 0.002 | 0.710 |
+| 3 | 0.677 | 3.1% | 0.019 | 0.658 |
+| 4 | 0.676 | 5.0% | 0.035 | 0.640 |
+| 5 | 0.701 | 7.2% | 0.081 | 0.620 |
+| 6 | 0.770 | 9.7% | 0.170 | 0.600 |
+| 7 | 0.790 | 11.4% | 0.192 | 0.598 |
+| 8 | 0.888 | 13.0% | 0.296 | 0.592 |
+| 10 | 1.064 | 16.0% | 0.485 | 0.579 |
+
+admixer 5-fold CV, `--conv 3` full fit (seed 1, global maximum for K ≤ 7), warm-start folds. Contributions sum to the CV error (entries with h within 0.001–0.01 of the bounds add ≤ 0.002).
+
+So the CV minimum at K = 3–4 is a property of the deviance score on small groups, not of the fits. The fix tested here is to shrink P towards 0.5 before predicting (sections below). Their cost shrinks as fewer genotypes are masked per fold (more folds) and as the pseudo-count grows.
+
+### Pseudo-count: the fitted P are overfitted
 
 **Shrinking P lowers the CV error at every K, and by far the most at high K. This shows that the fitted P are severely overfitted.** With 5 folds the CV error drops from 0.676 to 0.646 at K = 4 and from 0.790 to 0.635 at K = 7; with 100 folds from 0.654 to 0.639 at K = 4 and from 0.710 to 0.622 at K = 7. A prediction that improves when the estimated allele frequencies are pulled away from their fitted values is overfitted: the P estimated from the training genotypes are too extreme for genotypes the fit has not seen. Only P is shrunk; Q is used exactly as fitted. So it is P that is overfitted, not Q. This is expected: each individual's Q is estimated from about 30,000 unmasked genotypes (37,567 SNPs, 20 % masked), whereas a component's allele frequency at a SNP rests on as few as 5 training allele copies (C-Luangwa). The overfitting grows with K because each component is fitted on fewer individuals. Raw CV therefore penalises high K for overfitting P, not for adding a component the data do not support. This is the main reason standard CV misses K = 7.
 
 ![ADMIXTURE CV (raw P) and CV with P shrunk by a pseudo-count of 1, by K, for 5 and 100 folds. The shaded gap is the overfitting.](cv_choosing_K/cv_overfit.png)
 
-### How a pseudo-count of 1 works
+#### How a pseudo-count of 1 works
 
 **What a pseudo-count of 1 means.** In p′ = (n_k·p + a)/(n_k + 2a), n_k is the number of training allele copies assigned to component k (2·Σᵢ q_ik, times (V−1)/V for the share of genotypes left in the training set). n_k·p is then the count of the counted allele in component k. With a = 1 the numerator gains one copy of that allele and the denominator two copies. That is exactly one extra individual per component, with Q fixed at 100 % in that component, who is heterozygous at every site. It is also the EM update for P with Q held fixed when that individual is added. As a prior it is Beta(1, 1), uniform on each allele frequency; a = 0.5 (Jeffreys) is half such a heterozygote.
 
@@ -174,7 +192,7 @@ The figure follows one SNP in C-Luangwa (3 individuals, about 5.2 training allel
 
 The extra individual is added only when predicting the masked genotypes; the fit itself is not redone, so the other individuals' Q and P do not adjust to it. Its weight depends on the cluster size. For C-Luangwa (3 individuals, about 5 training allele copies) one heterozygote moves the allele frequencies a lot. For W-Serengeti (28 individuals) it barely matters. That is why shrinkage helps most at the K where small localities get their own component.
 
-### Choosing the pseudo-count
+#### Choosing the pseudo-count
 
 With a pseudo-count a = 0.5–2, CV picks K = 6 at every fold count, and K = 7 is within 0.001–0.004 of it. Without shrinkage it picks K = 4; with too little (a ≤ 0.1) or too much (a = 10) it picks K = 4–5.
 
@@ -203,7 +221,7 @@ With a pseudo-count of 1, every fold count from 5 to 100 picks K = 6, with K = 7
 
 Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves the minimum back down.
 
-## Number of SNPs: more sites do not fix CV
+### Number of SNPs: more sites do not fix CV
 
 More SNPs do not change the K that CV picks. From 10,000 to 990,980 SNPs, ADMIXTURE CV picks K = 3 every time, never K = 7. With a pseudo-count of 1 it picks K = 5 or K = 6 at every size. The overfitting of P comes from the few individuals in each component, not from too few sites, so adding sites does not remove it.
 
