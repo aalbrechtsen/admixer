@@ -4,6 +4,8 @@
 
 ## Summary
 
+**K = 7 is the best K for these data.** At K = 7 the admixture proportions cluster every individual with its own locality: each of the 7 localities gets its own component. Standard CV nevertheless picks K = 4.
+
 Standard CV (as in ADMIXTURE: one random start, warm-start folds, raw deviance) is unreliable for choosing K, for three reasons:
 
 1. **The fits do not reach the maximum at high K.** Single starts find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8, and the fold fits inherit this. At K = 7, non-converged fits give CV error 0.790–0.880 against 0.790 when converged, and every value at K ≥ 8 comes from non-converged fits.
@@ -40,6 +42,12 @@ All runs use the blue wildebeest noLD data from the admixer README example: N = 
 **Convergence.** `--conv X -m 50` runs random starts until X runs agree with the best run (max |ΔQ| < 0.01 after matching components), up to 50 runs. A run is called converged only when it reached that agreed best solution. ADMIXTURE's convergence is unknown: it has no multi-start test.
 
 **P shrinkage.** For prediction only, each fold's P is shrunk by a pseudo-count a: p′ = (n_k·p + a)/(n_k + 2a), where n_k = training alleles assigned to component k (Σ_i 2·q_ik over training individuals). The fit itself is unchanged.
+
+## Admixture proportions: K = 7 clusters individuals by locality
+
+Before looking at CV, look at the admixture proportions of the converged fits (`admixer --conv 5 -m 50 -s 1`, K = 2–7). Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, K = 6 C-Luangwa, and K = 7 separates E-Amboseli from E-Nairobi. **At K = 7 every individual is clustered with its own locality**: each of the 7 localities has its own component, and each locality's mean proportion of that component is 0.95–1.00. **K = 7 is therefore the best K for these data.** The rest of this report shows why standard CV does not find it, and how evalAdmix confirms it.
+
+![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
 
 ## Convergence of the full-data fit
 
@@ -187,11 +195,7 @@ Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves 
 
 There is no true K. The admixture model is a simplification of the population history, and each K is a different summary of the data. The question is not which K is true but which is useful. A practical answer is the smallest K whose fit leaves no structure unexplained.
 
-Start with the admixture proportions of the converged fits. Each K from 3 to 7 gives one more locality its own ancestry. K = 3 separates W-Serengeti from B-Ethosha, C-Luangwa and N-Selous. K = 4 gives E-Monduli its own ancestry, K = 5 B-Ethosha, K = 6 C-Luangwa, and K = 7 separates E-Amboseli from E-Nairobi. **At K = 7 every one of the 7 localities has its own cluster**: each locality's mean proportion of its own component is 0.95–1.00. K = 7 therefore fits the sampling design, and the question is whether it leaves anything unexplained.
-
-![Admixture proportions for K = 2–7 (admixer --conv 5 -m 50 -s 1, all converged), drawn with evalAdmix's plotAdmix. Components are matched across K so each ancestry keeps its colour; individuals are grouped by locality.](cv_choosing_K/admix_K2-7.png)
-
-evalAdmix answers that. It correlates the residuals (observed genotype minus the genotype predicted from Q and P) between every pair of individuals. If the model fits, the residuals are uncorrelated. Structure the model misses shows up as positive correlation within a group, and negative correlation between groups that share a component they should not. admixer writes these correlations by default (`NAME.K.corres.txt`, 0.1 s here), so this costs nothing beyond the fits.
+The admixture proportions (see above) already show that K = 7 clusters every individual with its own locality. evalAdmix checks whether that K leaves anything unexplained. It correlates the residuals (observed genotype minus the genotype predicted from Q and P) between every pair of individuals. If the model fits, the residuals are uncorrelated. Structure the model misses shows up as positive correlation within a group, and negative correlation between groups that share a component they should not. admixer writes these correlations by default (`NAME.K.corres.txt`, 0.1 s here), so this costs nothing beyond the fits.
 
 For each K we averaged the residual correlations within each locality and between each pair of localities, and took the largest absolute mean:
 
