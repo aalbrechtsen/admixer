@@ -197,6 +197,34 @@ With a pseudo-count of 1, every fold count from 5 to 100 picks K = 6, with K = 7
 
 Large a pulls every P towards 0.5 and penalises all K; this is why a = 10 moves the minimum back down.
 
+## Number of SNPs: more sites do not fix CV
+
+More SNPs do not change the K that CV picks. From 10,000 to 990,980 SNPs, ADMIXTURE CV picks K = 3 every time, never K = 7. With a pseudo-count of 1 it picks K = 5 or K = 6 at every size. The overfitting of P comes from the few individuals in each component, not from too few sites, so adding sites does not remove it.
+
+**Data.** The same N = 73 individuals. The 990,980 called SNPs of Liu et al. (2024), not LD-pruned, and a random 500,000 of them. A set LD-pruned at r² 0.2 (185,861 SNPs), and random subsets of it of 10,000, 25,000, 50,000 and 100,000 SNPs (`plink2 --thin-count`, seed 1). The rest of the report uses a set of 37,567 SNPs that was pruned more strictly with PCAone.
+
+**Runs.** For each set and K = 2–10: `admixer --conv 5 -m 20` for the full fit, then 5 warm-start folds on the same fold split (`--cv-seed=1`). CV error is scored with raw P (ADMIXTURE CV) and with P shrunk by a pseudo-count of 1.
+
+![CV error by K for 10,000 to 990,980 SNPs](cv_choosing_K/cv_sites.png)
+
+*Left: ADMIXTURE CV (raw P); right: P shrunk by a pseudo-count of 1. Blue lines: the r² 0.2 pruned set and its subsets; orange lines: the not-LD-pruned set and its 500,000-SNP subset. Open circle: minimum; triangle: full fit not converged within 20 starts.*
+
+| SNPs (M) | SNP set | K picked, ADMIXTURE CV | K picked, pseudo-count 1 | ADMIXTURE CV at K = 3 | ADMIXTURE CV at K = 7 |
+|---|---|---|---|---|---|
+| 10,000 | subset of r² 0.2 set | 3 | 6 | 0.589 | 0.704 |
+| 25,000 | subset of r² 0.2 set | 3 | 5 | 0.588 | 0.702 |
+| 50,000 | subset of r² 0.2 set | 3 | 6 | 0.588 | 0.701 |
+| 100,000 | subset of r² 0.2 set | 3 | 6 | 0.587 | 0.701 |
+| 185,861 | r² 0.2 pruned | 3 | 6 | 0.587 | 0.700 |
+| 500,000 | subset, not LD-pruned | 3 | 5 (K = 6 within 0.001) | 0.535 | 0.629 |
+| 990,980 | not LD-pruned | 3 | 5 (K = 6 within 0.001) | 0.535 | 0.629 |
+
+- **The curves for each SNP set lie almost on top of each other.** From 10,000 to 185,861 SNPs, the CV error at each converged K changes by about 0.002. The 500,000 and 990,980 curves cannot be told apart.
+- **Why more sites do not help.** CV error is an average per masked genotype. A component fitted on 3–10 individuals gives overconfident allele frequencies at a similar share of SNPs whatever M is, so the average stays the same. Only more individuals per component, or shrinking P, removes the overfitting.
+- **The not-LD-pruned sets have lower CV error overall,** probably because of LD and a different spread of allele frequencies. The shape of the curve and the K picked are the same.
+- **ADMIXTURE CV picks K = 3 here and K = 4 on the 37,567-SNP set.** K = 3 and K = 4 are close in both.
+- **Convergence.** With at most 20 starts, the full fit did not converge at K ≥ 8 in any set, and at K = 6 in four of the r² 0.2 sets (triangles). This does not change the conclusion: the minimum is at K ≤ 6 in every set.
+
 ## evalAdmix: choosing the most useful K
 
 There is no true K. The admixture model is a simplification of the population history, and each K is a different summary of the data. The question is not which K is true but which is useful. A practical answer is the smallest K whose fit leaves no structure unexplained.
