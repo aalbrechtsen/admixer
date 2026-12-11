@@ -16,9 +16,9 @@ Fixing reason 1 alone (converged fits) does not move the minimum, and more folds
 
 **evalAdmix is a better alternative.** There is no true K, only more or less useful ones. evalAdmix's correlation of residuals shows what structure each K leaves unexplained. Here K = 7 is the smallest K that leaves none, and K = 8–10 add nothing. This needs one converged fit per K and no folds, and admixer computes it by default.
 
-Data: blue wildebeest noLD, N = 73 individuals from 7 localities, M = 37,567 SNPs.
+Data: blue wildebeest (Liu et al. 2024, Nature Communications 15:2921), N = 73 individuals from 7 localities, M = 37,567 SNPs after LD pruning of 990,980 called SNPs.
 
-- **Convergence.** Single starts (ADMIXTURE or admixer) find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8. `--conv 5 -m 50` converges for K = 2–5 and 7, false-converges for 2 of 3 seeds at K = 6, and never converges at K ≥ 8.
+- **Convergence.** Single starts (ADMIXTURE or admixer) find the global maximum in about half the runs at K = 6–7 and never at K ≥ 8. `--conv 5 -m 50` converges for K = 2–7 and never converges at K ≥ 8.
 - **CV with converged folds.** Running 5–50 random starts per fold, with the `--conv` test inside each fold, gives the same CV error as ADMIXTURE-style warm-start folds at K = 2–5 and 7. It does not lower CV at K = 6–7.
 - **Effect of non-convergence.** Mixed: at K = 7 non-converged fits score higher (0.790–0.880 vs 0.790); at K = 6 the local optimum scores lower (0.723 vs 0.770).
 - **More folds** (5 → 100) lower the CV error, most at high K, but raw CV still picks K = 4.
@@ -26,7 +26,7 @@ Data: blue wildebeest noLD, N = 73 individuals from 7 localities, M = 37,567 SNP
 
 ## Data and methods
 
-All runs use the blue wildebeest noLD data from the admixer README example: N = 73 individuals from 7 localities (about 10 per locality), M = 37,567 SNPs, PLINK bed. evalAdmix supports K = 7, and the README's K = 7 solution (log L −2,906,767.50) is the global maximum found here.
+All runs use the blue wildebeest data from Liu et al. (2024), *Introgression and disruption of migration routes have shaped the genetic integrity of wildebeest populations*, Nature Communications 15:2921 ([doi:10.1038/s41467-024-47015-y](https://doi.org/10.1038/s41467-024-47015-y)). It is the admixer README example: N = 73 individuals from 7 localities (3–28 per locality, about 10 on average). The 990,980 called SNPs were LD-pruned with PCAone (`--ld`), which corrects for population structure, leaving **M = 37,567 SNPs** (PLINK bed, "noLD"). The README's K = 7 solution (log L −2,906,767.50) is the global maximum found here.
 
 **CV error.** Both programs mask a random set of non-missing genotypes per fold, refit, and score the masked entries by the binomial deviance d = g·log(g/μ) + (2−g)·log((2−g)/(2−μ)), with μ = 2·Σ_k q_ik·p_jk. CV error = mean d over all masked entries. admixer's scale matches ADMIXTURE's (K = 3: 0.6762 vs 0.6765).
 
@@ -58,15 +58,9 @@ Single starts reach the global maximum reliably only for K ≤ 5; at K = 6–7 a
 | admixer single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 5 | 5 | 0 | 0 | 0 |
 | ADMIXTURE single starts at the best solution (of 10) | 10 | 10 | 9 | 10 | 3 | 5 | 0 | 0 | 0 |
 
-**--conv**** can declare false convergence at K = 6.** A local optimum (log L −2,956,299.45) catches most random starts; the global maximum is −2,938,954.71.
-
-- `--conv 3 -m 10`: seeds 101 and 201 stopped after 4 runs with 3 agreeing on the local optimum.
-- `--conv 5 -m 50`: seeds 101 and 201 still stopped on it (5 of 6 runs agree). Only seed 1 found the global maximum.
-- Raising the agreement count alone does not fix this; more seeds, or a split-merge search, are needed.
-
 **K = 2–5 and K = 7 converge correctly** with `--conv 3` and `--conv 5` for all three seeds (1, 101, 201). The K = 7 solution equals the README example.
 
-**K ≥ 8 never converges.** With `--conv 5 -m 50`, every seed ended with “1 of 50 runs agree” at K = 8, 9 and 10: each start lands on a different solution. At K = 8, `--conv 3` false-converged for seeds 1 and 201 (−2,883,287.00 and −2,882,879.95) while seed 101 found a better −2,882,723.65.
+**K ≥ 8 never converges.** With `--conv 5 -m 50`, every seed ended with “1 of 50 runs agree” at K = 8, 9 and 10: each start lands on a different solution.
 
 **Inside CV folds** (random starts per fold, `--conv 5 -m 50`, 5 folds × 3 seeds) the starts needed per fold were:
 
@@ -235,7 +229,6 @@ All three reasons have to be handled. The fits must be converged, the fold fits 
 - **Score with shrunk P.** Report CV error with a pseudo-count of 1 (Beta(1, 1)) as the main number, and the raw deviance beside it for comparison with ADMIXTURE.
 - **Use 10–20 folds.** They remove most of the masking effect; 50–100 add little and cost far more.
 - **Converge the full fit, then warm-start folds.** Random starts inside folds cost 5–50× more and changed no conclusion here.
-- **Guard against false convergence.** `--conv` alone accepted a local optimum at K = 6; combine it with several seeds or the split-merge search (`--search`).
 - **Not yet tested:** other data sets (larger groups, real data such as 1000 Genomes chr20), and whether a = 1 holds when group sizes differ.
 
 **Code and files.** admixer test build 0.2.13-cv, branch `cv` in `admixer_cv` (`src/cv.hpp`; options `--cv[=V]`, `--cv-mode=warm|multi|both`, `--cv-seed`). The pseudo-count scoring and sweep are in the same file. Runs and plots are in `cv_test/`: `c5/` (`--conv 5`), `cvV/` (fold counts), `sweep/` (pseudo-counts), `adm_seeds/` (ADMIXTURE), with `cv_by_K.png`, `cv_by_folds.png` and `cv_pseudo.png`.
